@@ -30,9 +30,10 @@ import wave
 
 try:
     import numpy as np
-except ImportError:
-    # A missing dependency is a startup error (exit 2), never a
-    # DIFFERENT verdict (exit 1). main() checks for np is None.
+except Exception:
+    # Any import failure (missing, broken install, ...) is a startup
+    # error (exit 2), never a DIFFERENT verdict (exit 1).
+    # _entry() checks for np is None.
     np = None
 
 BLOCK_SECONDS = 5.0
@@ -299,7 +300,7 @@ def main(argv):
 
 def _entry():
     if np is None:
-        print("ERROR: numpy is not installed "
+        print("ERROR: numpy could not be imported "
               "(see requirements.txt)")
         return 2
     try:
