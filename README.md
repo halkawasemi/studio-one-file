@@ -73,6 +73,21 @@ python listen_compare.py reference.wav candidate.wav [--json]
 Exit code: 0 = MATCH, 1 = DIFFERENT, 2 = error. Requires ffmpeg
 (found via PATH, or the WinGet Gyan.FFmpeg package on Windows).
 
+## Measured timings
+
+Reference figures from the author's machine (Windows desktop), for a
+5 min 26 s song (48 kHz / 24-bit stereo WAV, 94 MB):
+
+| Step | Time |
+|---|---|
+| Full unattended run: launch the DAW, open the song, export the mixdown, measure it, and compare it against a reference render | ~55 s |
+| Mixdown export alone (this is Studio One's own rendering time) | ~18-24 s |
+| `listen_compare.py` on a pair of 5 min 26 s renders | ~26 s |
+
+This tool is built for unattended and parallel work - set it running
+while you are away from the desk, or busy doing something else - rather
+than for interactive, in-the-moment editing.
+
 ## Requirements
 
 - Python 3.11+ (developed and verified on 3.13)
