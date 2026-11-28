@@ -137,7 +137,7 @@ Antigravity（`mcp_config.json` の既存の `mcpServers` に項目を追加。�
 
 ## 併用： ライブ DAW 操作
 
-このサーバーは意図的にファイル側だけを担当します。起動中の DAW の操作（トランスポート、トラック、ミックスダウン書き出し）には、Adam Morgan 氏の [NeanderthalMan/studio-one-mcp](https://github.com/NeanderthalMan/studio-one-mcp)（MIT ライセンス）と併用してください——別のプロジェクトであり、ここには**同梱されていません**。
+このサーバーは意図的にファイル側だけを担当します。起動中の DAW の操作（トランスポート、トラック、ミックスダウン書き出し）には、NeanderthalMan 氏の [NeanderthalMan/studio-one-mcp](https://github.com/NeanderthalMan/studio-one-mcp)（MIT ライセンス）と併用してください——別のプロジェクトであり、ここには**同梱されていません**。
 
 ## 開発
 

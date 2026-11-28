@@ -218,7 +218,7 @@ Hard-won lessons from using this in a real workflow:
 This server deliberately covers the file side only. For controlling the
 running DAW (transport, tracks, mixdown export), use it together with
 [NeanderthalMan/studio-one-mcp](https://github.com/NeanderthalMan/studio-one-mcp)
-by Adam Morgan (MIT License) — a separate project that is **not** bundled here.
+by NeanderthalMan (MIT License) — a separate project that is **not** bundled here.
 
 ## Development
 
