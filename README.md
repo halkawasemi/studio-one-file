@@ -20,6 +20,67 @@ was not something those tools touched. This server fills that gap: it parses the
 `.song` container (ZIP + XML + PreSonus' x-format serialization + VST3 preset
 chunks) and writes edited copies of it.
 
+## What you can do with it
+
+You don't call these tools yourself — your AI assistant does, in plain
+language. Things that work today:
+
+- **Ask what's inside a song** — "List the tracks in this song and how
+  many notes each one has." "Show me the mixer settings."
+- **Edit MIDI without opening the DAW** — "Add a modulation ramp from 0
+  to 127 over the first 8 bars of the guitar track." "Delete the stray
+  note at bar 32 of the lead."
+- **Set the mix from a list** — "Apply these mixer settings: Falcon
+  L50, Kontakt 8 −2 dB and R50, drums −6 dB." The assistant turns your
+  list into one batch write.
+- **Move a sound you dialed in to another song** — "Copy the Kontakt
+  preset state from song A into song B." Works even for plug-ins whose
+  parameters can't be read (the whole state moves).
+- **Fine-tune readable presets** — "Set EZdrummer's master volume to
+  0.5 in this song." (Driver-based: Toontrack products today.)
+- **Check a render against a reference** — "Compare this mixdown with
+  the reference WAV and tell me if anything measurably changed."
+  (`listen_compare.py`, runs locally with ffmpeg.)
+
+Every edit lands in a **new** `.song` file. Your original is never
+touched, so you can always go back.
+
+Current limits: fader automation can be read but not written yet, and
+audio files can't be placed into a song yet. If it plays in the DAW,
+it can be inspected; if it's notes, CC, static mixer settings or a
+preset state, it can be edited.
+
+## Quickstart
+
+1. Clone this repository and install the requirements:
+   `pip install -r requirements.txt`
+2. Register the server with your MCP client (see **Setup** below) and
+   restart the client.
+3. Ask the client to confirm the tools are visible — it should list
+   the `song_*` tools from the table below.
+4. Point it at a **copy** of one of your songs and try a read first:
+   "Inspect `D:\Songs\my-song-copy.song` and tell me the tracks and
+   note counts."
+5. Then try an edit: "Set the bass channel to −3 dB and write it as
+   `my-song-mix2.song`." Open the new file in Studio One and listen.
+
+## A typical workflow: mix variations while you're away
+
+1. Before leaving your desk, tell your assistant the settings you want
+   ("drums −6 dB, bass −3 dB, lead centered, guitar pair hard L/R")
+   and which song copy to work on.
+2. The assistant writes a new `.song` with those mixer settings
+   applied — no DAW window involved.
+3. (Combined with the companion live server — NeanderthalMan's
+   studio-one-mcp, see **Companion** below) the DAW opens the new copy,
+   exports the mixdown, and `listen_compare.py` checks the render
+   against your reference.
+4. You come back to a finished render and a verdict, instead of a
+   half-finished session.
+
+This is the shape the tool is built for: set it up, let it run in the
+background, spend your own time elsewhere.
+
 ## Your music stays on your machine
 
 This server is local by design: it runs as a stdio process on your own
