@@ -5,6 +5,8 @@ no DAW window required. Point your MCP client at a song file and it can inspect
 notes and controllers, change the mixer, edit plug-in preset parameters, and
 transplant whole preset states between songs.
 
+[日本語版 (Japanese)](README.ja.md)
+
 > **Unofficial project.** Not affiliated with, endorsed by, or sponsored by
 > Fender or PreSonus. "Studio One" and "Studio Pro" are trademarks of their
 > respective owners.
@@ -14,9 +16,27 @@ transplant whole preset states between songs.
 Existing Studio One MCP servers drive the running DAW through a bridge device.
 That is great for transport and live tweaks, but the song *file* itself —
 the notes, CC data, mixer state and plug-in presets stored inside `.song` —
-could only be read, not written. This server fills that gap: it parses the
+was not something those tools touched. This server fills that gap: it parses the
 `.song` container (ZIP + XML + PreSonus' x-format serialization + VST3 preset
 chunks) and writes edited copies of it.
+
+## Your music stays on your machine
+
+This server is local by design: it runs as a stdio process on your own
+machine, works on files, and makes no network calls. Nothing about your
+songs is sent anywhere by the server itself.
+
+Which AI drives it is your choice. Cloud-based MCP clients work fine.
+But if you would rather not send unreleased music to external AI
+services — a reasonable stance for copyrighted work in progress — you
+can run the whole loop locally instead: a local MCP client and model
+can drive these tools exactly the same way, and `listen_compare.py`
+evaluates renders on your machine with ffmpeg, no uploads involved.
+
+The author's own workflow keeps unreleased material on the machine:
+edits through this server, renders through the companion server, and
+evaluation locally (objective measurement plus a local LLM stack —
+Ollama-based, on the same Windows PC, RTX 4070 Ti SUPER).
 
 ## Safety by design
 
@@ -30,6 +50,8 @@ Your original song is never modified.
 
 Still: work on copies of songs you care about, and keep your own backups.
 The `.song` format is reverse engineered and can change with DAW updates.
+After an automated edit, open the result in the DAW (or compare its render
+with `listen_compare.py`) to confirm it behaves as expected.
 
 ## MCP tools
 
@@ -39,7 +61,7 @@ The `.song` format is reverse engineered and can change with DAW updates.
 | `song_notes` | Read note events of a track |
 | `song_controllers` | Read CC / envelope data of a track |
 | `song_mixer` | Read mixer channel gain / pan and fader automation |
-| `song_copy` | Byte-exact copy of a song file |
+| `song_copy` | Copy of a song file, preserving every entry's contents |
 | `song_edit` | Add / delete / update notes, set or remove controllers |
 | `song_set_mixer` | Write channel gain / pan into a new copy |
 | `song_presets` | List plug-in preset entries in a song |
@@ -57,14 +79,19 @@ the same way. Binary-only formats (e.g. Kontakt) cannot expose parameters —
 use `song_transplant_preset` to move the whole state instead.
 
 **Only use preset editing/transplanting with presets you own the rights to.**
+After a transplant, open the resulting song in the DAW and check that the
+plug-in loads and plays as expected.
 
 ## Also included: `listen_compare.py`
 
 A standalone CLI that compares two rendered WAV files objectively —
 integrated LUFS and true peak (EBU R128 via ffmpeg), block RMS curves,
 4-band spectral balance, and stereo correlation — and reports `MATCH` or
-`DIFFERENT` against fixed thresholds. Useful for verifying that an automated
-export really matches a reference render.
+`DIFFERENT` against fixed thresholds. Useful for checking that the measured
+indicators of an automated export fall within tolerance of a reference
+render. The verdict covers the compared indicators only; a duration
+difference is reported but is not part of the verdict, so check playback
+length separately if that matters to you.
 
 ```
 python listen_compare.py reference.wav candidate.wav [--json]
@@ -76,7 +103,10 @@ Exit code: 0 = MATCH, 1 = DIFFERENT, 2 = error. Requires ffmpeg
 ## Measured timings
 
 Reference figures from the author's machine (Windows desktop), for a
-5 min 26 s song (48 kHz / 24-bit stereo WAV, 94 MB):
+5 min 26 s song (48 kHz / 24-bit stereo WAV, 94 MB). The full-run figure
+is the author's combined pipeline — this server for the edits, the
+companion live server (below) for the DAW work, and `listen_compare.py`
+for the check:
 
 | Step | Time |
 |---|---|
@@ -84,9 +114,9 @@ Reference figures from the author's machine (Windows desktop), for a
 | Mixdown export alone (this is Studio One's own rendering time) | ~18-24 s |
 | `listen_compare.py` on a pair of 5 min 26 s renders | ~26 s |
 
-This tool is built for unattended and parallel work - set it running
-while you are away from the desk, or busy doing something else - rather
-than for interactive, in-the-moment editing.
+This tool is built to run unattended, in the background while you are
+away from the desk or busy doing something else — rather than for
+interactive, in-the-moment editing.
 
 ## Requirements
 
@@ -94,7 +124,18 @@ than for interactive, in-the-moment editing.
 - `mcp` Python package (see `requirements.txt`)
 - Developed and verified against **Fender Studio Pro 8** song files on
   Windows. Other Studio One / Studio Pro versions are untested; the parser
-  will raise an error rather than guess if it meets an unknown structure.
+  refuses or reports structures it does not understand rather than
+  guessing at them.
+
+### Verified environment (the author's setup)
+
+- Windows desktop, **Fender Studio Pro 8**
+- Python 3.13 with `mcp` 1.30
+- ffmpeg (only for `listen_compare.py`): the Gyan FFmpeg full build,
+  installed via WinGet
+- MCP clients: Claude Code, Codex, Antigravity
+- The file tools work with the DAW closed. No bridge device, no virtual
+  MIDI port, and no running DAW are needed (unlike live-control servers).
 
 ## Setup
 
@@ -102,12 +143,75 @@ than for interactive, in-the-moment editing.
 pip install -r requirements.txt
 ```
 
-Register with your MCP client as a stdio server running `run_server.py`,
-for example (Claude Code):
+Register with your MCP client as a stdio server running `run_server.py`.
+
+Claude Code:
 
 ```
-claude mcp add studio-one-file -- python /path/to/run_server.py
+claude mcp add studio-one-file -- python C:\path\to\run_server.py
 ```
+
+Codex:
+
+```
+codex mcp add studio-one-file -- python C:\path\to\run_server.py
+```
+
+Tip: point `python` at the interpreter where you installed the
+requirements (for example your venv's `python.exe`) to avoid PATH
+surprises.
+
+Antigravity (add an entry to the existing `mcpServers` object in
+`mcp_config.json` — do not replace the file):
+
+```json
+{
+  "mcpServers": {
+    "studio-one-file": {
+      "command": "python",
+      "args": ["C:\\path\\to\\run_server.py"]
+    }
+  }
+}
+```
+
+## Caveats and known limitations
+
+Hard-won lessons from using this in a real workflow:
+
+- **Close the song in Studio One before swapping in an edited copy.**
+  The tools never touch the file the DAW has open — they always write a
+  new file. But if you replace the open song's file on disk with an
+  edited copy while the DAW still has it open, the DAW's next save (or
+  autosave) will overwrite your replacement, and the DAW will not see
+  the edit until the song is reopened. Work on the copy, then open the
+  copy.
+- **One writer at a time.** Run write operations on the same song
+  sequentially. The refusal of existing output paths is a check, not a
+  lock: two writes aimed at the same output path at the same moment are
+  not coordinated. If a write is interrupted, an incomplete output file
+  may remain — only open outputs from operations that completed.
+- **Copies are full copies.** A `.song` embeds plug-in states,
+  including large sampler states; such songs can take tens of MB per
+  copy. Mind your disk space when scripting many edits.
+- **Watch memory during unattended rendering.** When the DAW renders
+  a large song (for example via the companion server in an automated
+  pipeline), memory usage can spike. If other heavy applications are
+  open at the same time, the machine can run low on memory and the DAW
+  may stall mid-export. Close heavy apps before long unattended runs.
+- **Version scope is narrow on purpose.** Only Studio Pro 8 files are
+  verified. The parser refuses unknown structures instead of guessing;
+  treat a refusal as a safety feature, not a bug.
+- **Preset parameters are driver-based.** Only Toontrack products are
+  covered today. Other text-state plug-ins need a driver; binary-state
+  plug-ins (e.g. Kontakt) can only be moved whole, via transplant.
+- **`listen_compare` is a change detector, not a quality judge.** Its thresholds
+  are fixed: a DIFFERENT verdict means "measurably different", not
+  "audibly worse", and borderline renders can fall on either side.
+  Final judgement belongs to your ears.
+- **If `listen_compare.py` cannot find ffmpeg** on Windows, install the
+  Gyan FFmpeg package via WinGet (package id `Gyan.FFmpeg`), or put
+  `ffmpeg` on your PATH.
 
 ## Companion: live DAW control
 
