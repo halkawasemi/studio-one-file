@@ -78,7 +78,9 @@ class Track:
     media_type: str
     track_number: int
     muted: bool = False
+    solo: bool = False
     parts: list = field(default_factory=list)  # MusicPart names on this track
+
 
 
 @dataclass
@@ -90,6 +92,7 @@ class Channel:
     pan: float = None  # 0.0 = left, 0.5 = centre, 1.0 = right; None if the
                        # channel element carries no pan attribute (e.g. outputs)
     muted: bool = False
+    solo: bool = False
 
 
 class SongFile:
@@ -169,6 +172,7 @@ class SongFile:
                     pan=(mixer.pan_from_stored(float(el.get("pan")))
                          if el.get("pan") is not None else None),
                     muted=el.get("mute") == "1",
+                    solo=el.get("solo") == "1",
                 ))
         return channels
 
@@ -276,6 +280,208 @@ class SongFile:
                 counts[param] = count
             out[name] = counts
         return out
+
+    # -- fader automation (C series) ------------------------------------
+    # Points live in the track's .envelopex entry (see
+    # mixer.automation_by_track). Times are beats, like .musicx.
+    # Volume values use the envelope domain (mixer.env_from_gain);
+    # pan values use the file's stored scale (mixer.pan_to_stored at
+    # the caller's boundary when an intuitive scale is wanted).
+
+    def _automation_doc(self, track_name, param):
+        from . import mixer, xformat
+
+        if param not in ("volume", "pan"):
+            raise ValueError(f"param must be 'volume' or 'pan': {param!r}")
+        root = _xml_root(self.read("Song/song.xml"))
+        by_track = mixer.automation_by_track(root)
+        if track_name not in by_track:
+            raise KeyError(
+                f"no automation for track {track_name!r}; tracks with "
+                f"automation: {sorted(by_track)}")
+        entry = by_track[track_name].get(param)
+        if not entry:
+            raise KeyError(
+                f"track {track_name!r} has no {param} automation region; "
+                f"it carries: {sorted(by_track[track_name])}")
+        if entry not in self._names:
+            raise KeyError(f"envelope entry missing from file: {entry}")
+        return entry, xformat.parse(self.read(entry))
+
+    def automation(self, track_name, param="volume") -> dict:
+        """Read one track's fader-automation points.
+
+        Returns {track, param, entry, bipolar, points} where each point
+        is {start, value}; the first point's start is None (it is the
+        initial value, held from time zero). Times are beats. Volume
+        values are envelope-domain (see mixer.env_from_gain); pan
+        values are on the stored scale (1.0 = left, 0.0 = right).
+        """
+        entry, doc = self._automation_doc(track_name, param)
+        points = []
+        for ev in doc.get("events", []):
+            if not isinstance(ev, dict) or "value" not in ev:
+                continue
+            points.append({"start": ev.get("start"),
+                           "value": float(ev["value"])})
+        return {"track": track_name, "param": param, "entry": entry,
+                "bipolar": bool(doc.get("bipolar")),
+                "points": points}
+
+    def set_automation_copy(self, dest_path, track_name, param, points):
+        """Write a new .song with one track's automation replaced.
+
+        ``points`` is a list of {value, start} dicts in envelope units
+        (beats for start). The first point may omit ``start`` (the
+        initial value); the rest must carry one and are written in
+        start order. Only the track's .envelopex entry changes.
+        Returns {track, param, entry, points_written}.
+        """
+        from . import xformat
+
+        entry, doc = self._automation_doc(track_name, param)
+        if not points:
+            raise ValueError("points must not be empty")
+        norm = []
+        for i, p in enumerate(points):
+            value = float(p["value"])
+            if not 0.0 <= value <= 1.0:
+                raise ValueError(
+                    f"automation value out of range 0..1: {value}")
+            start = p.get("start")
+            if start is not None:
+                start = float(start)
+                if start < 0:
+                    raise ValueError(f"automation start < 0: {start}")
+            elif i != 0:
+                raise ValueError("only the first point may omit start")
+            norm.append((start, value))
+        rest = sorted(norm[1:], key=lambda sv: sv[0])
+        if any(s is None for s, _v in rest):
+            raise ValueError("only the first point may omit start")
+        events = [{"value": norm[0][1]}]
+        for s, v in rest:
+            # The DAW serialises a point at beat 0 without a start
+            # member (measured in the C-series DAW roundtrip: a
+            # written {start: 0} point came back start-less, values
+            # bit-exact). Write it the same way.
+            if s == 0.0:
+                events.append({"value": v})
+            else:
+                events.append({"start": s, "value": v})
+        new_doc = dict(doc)
+        new_doc["events"] = events
+        self.resave_with_replacements(
+            dest_path, {entry: xformat.dump(new_doc)})
+        return {"track": track_name, "param": param, "entry": entry,
+                "points_written": len(events)}
+
+    def fade_automation_copy(self, dest_path, track_name, param,
+                             from_value, to_value, start, end,
+                             steps=16, curve="linear"):
+        """Write a fade: hold ``from_value`` until ``start`` (beats),
+        then ramp to ``to_value`` at ``end``. Envelope units; replaces
+        the track's whole automation for ``param``."""
+        from .editing import curve_points
+
+        generated = curve_points(from_value, to_value, start, end,
+                                 steps=steps, curve=curve)
+        points = [{"value": float(from_value)}]
+        points += [{"start": p.start, "value": p.value}
+                   for p in generated]
+        result = self.set_automation_copy(dest_path, track_name, param,
+                                          points)
+        result.update({"from_value": float(from_value),
+                       "to_value": float(to_value),
+                       "start": float(start), "end": float(end),
+                       "curve": curve})
+        return result
+
+    def ducking_copy(self, dest_path, track_name, source_performance,
+                     depth, attack=0.05, release=1.0, base=None,
+                     pitch=None):
+        """Draft volume ducking: dip ``track_name``'s volume at every
+        note of ``source_performance`` (optionally one ``pitch``).
+
+        All values are envelope units. ``base`` defaults to the track's
+        current first envelope value, or its static gain converted
+        when it has no points yet. Each hit dips to base - depth,
+        starting ``attack`` beats before the hit and recovering
+        ``release`` beats after it. Returns a summary including the
+        number of hits and points written.
+        """
+        from . import mixer
+
+        entry, doc = self._automation_doc(track_name, "volume")
+        if base is None:
+            events = [e for e in doc.get("events", [])
+                      if isinstance(e, dict) and "value" in e]
+            if events:
+                base = float(events[0]["value"])
+            else:
+                base = None
+                for ch in self.channels():
+                    if ch.label == track_name:
+                        base = mixer.env_from_gain(ch.gain)
+                        break
+                if base is None:
+                    raise ValueError(
+                        "base could not be derived (no envelope points "
+                        "and no channel with this label); pass base")
+        base = float(base)
+        depth = float(depth)
+        if depth <= 0:
+            raise ValueError(f"depth must be > 0: {depth}")
+        dip = max(0.0, base - depth)
+        matched = [perf for name, perf in self.performances().items()
+                   if name == source_performance
+                   or ("/" in name
+                       and name.split("/")[1] == source_performance)]
+        if not matched:
+            raise KeyError(
+                f"no performance named {source_performance!r}")
+        times = sorted({round(n.start, 6)
+                        for perf in matched for n in perf.notes
+                        if pitch is None or n.pitch == pitch})
+        if not times:
+            raise ValueError(
+                f"no notes in performance {source_performance!r}"
+                + ("" if pitch is None else f" at pitch {pitch}"))
+        candidates = []
+        for t in times:
+            if t - attack > 0:
+                candidates.append((t - attack, base, 0))
+            candidates.append((t, dip, 1))
+            candidates.append((t + release, base, 0))
+        candidates.sort(key=lambda c: (c[0], -c[2]))
+        points = [{"value": base}]
+        last_start = None
+        for start, value, _prio in candidates:
+            if last_start is not None and start - last_start < 0.005:
+                # Too close to the previous timed point: a dip wins.
+                if value < points[-1]["value"]:
+                    points[-1]["value"] = value
+                continue
+            points.append({"start": start, "value": value})
+            last_start = start
+        result = self.set_automation_copy(dest_path, track_name,
+                                          "volume", points)
+        result.update({"hits": len(times), "base": base, "dip": dip,
+                       "source_performance": source_performance})
+        return result
+
+    def channel_settings(self, selector) -> dict:
+        """One mixer's channel as a settings dict (C5 helper).
+
+        ``selector`` follows mixer.apply_settings (index / label /
+        kind+name). Returns the describe() dict: kind, name, label,
+        gain, pan (intuitive scale) and mute / solo when present.
+        """
+        from . import mixer
+
+        text = self.read("Devices/audiomixer.xml").decode("utf-8")
+        channel = mixer._select(mixer.scan_channels(text), selector)
+        return channel.describe()
 
 
     # -- plugin presets (Presets/*.vstpreset) ----------------------------

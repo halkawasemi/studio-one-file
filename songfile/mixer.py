@@ -61,6 +61,28 @@ def gain_from_db(db: float) -> float:
     return 10.0 ** (float(db) / 20.0)
 
 
+# Fader automation (.envelopex) stores volume in a normalised domain:
+# value = gain * VOL_ENV_PER_GAIN, measured on a real mix session
+# (T-225 recon for the C series): across 18 tracks the first envelope
+# value divided by the channel's static gain was exactly this constant
+# (0.31623..., i.e. 1.0 in the envelope domain is about +10 dB).
+VOL_ENV_PER_GAIN = 0.3162355422973633
+
+
+def env_from_gain(gain: float) -> float:
+    """Linear gain -> fader-automation envelope value."""
+    return float(gain) * VOL_ENV_PER_GAIN
+
+
+def gain_from_env(value: float) -> float:
+    """Fader-automation envelope value -> linear gain."""
+    return float(value) / VOL_ENV_PER_GAIN
+
+
+def env_from_db(db: float) -> float:
+    return env_from_gain(gain_from_db(db))
+
+
 def db_from_gain(gain: float):
     if gain <= 0:
         return None  # -inf
@@ -87,10 +109,14 @@ class ChannelTag:
         return self.attrs.get("label")
 
     def describe(self):
-        return {"kind": self.kind, "name": self.name, "label": self.label,
-                "gain": float(self.attrs["gain"]) if "gain" in self.attrs else None,
-                "pan": (pan_from_stored(float(self.attrs["pan"]))
-                        if "pan" in self.attrs else None)}
+        out = {"kind": self.kind, "name": self.name, "label": self.label,
+               "gain": float(self.attrs["gain"]) if "gain" in self.attrs else None,
+               "pan": (pan_from_stored(float(self.attrs["pan"]))
+                       if "pan" in self.attrs else None)}
+        for key in ("mute", "solo"):
+            if key in self.attrs:
+                out[key] = self.attrs[key] == "1"
+        return out
 
 
 def scan_channels(xml_text: str):
@@ -161,8 +187,10 @@ def apply_settings(xml_text: str, settings) -> tuple:
     """Apply gain/pan settings; returns (new_text, per-setting results).
 
     Each setting: a selector (see _select) plus optional ``gain``
-    (linear) / ``gain_db`` and ``pan`` (0..1 on the intuitive scale,
-    0 = left; converted to the inverted stored scale on write). A pan
+    (linear) / ``gain_db``, ``pan`` (0..1 on the intuitive scale,
+    0 = left; converted to the inverted stored scale on write), and
+    ``mute`` / ``solo`` (booleans; channels that carry no such
+    attribute, e.g. input channels, are an error). A pan
     setting writes both the opening tag's ``pan`` attribute and the
     Panner child's ``panX1`` when the channel has one (see
     _find_panner). Reported before/after pans are on the intuitive
@@ -213,6 +241,18 @@ def apply_settings(xml_text: str, settings) -> tuple:
                 new_p_tag = _set_attr(p_tag, "panX1", format_value(stored))
                 edits.append((p_start, p_end, new_p_tag))
                 entry["panner_panX1_after"] = _f32(stored)
+        for key in ("mute", "solo"):
+            if key in setting:
+                val = setting[key]
+                if not isinstance(val, bool):
+                    raise ValueError(f"{key} must be a boolean: {val!r}")
+                if key not in channel.attrs:
+                    raise ValueError(
+                        f"channel {channel.kind}/{channel.label!r} "
+                        f"has no {key} control")
+                new_tag = _set_attr(new_tag, key, "1" if val else "0")
+                entry[f"{key}_before"] = channel.attrs[key] == "1"
+                entry[f"{key}_after"] = val
         if new_tag == channel.tag_text and len(edits) == edits_before:
             raise ValueError(f"setting changes nothing: {setting!r}")
         edits.append((channel.start, channel.end, new_tag))

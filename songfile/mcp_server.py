@@ -407,6 +407,98 @@ def song_paste_progression(source: str, dest: str, performance,
         velocity, start_beat, mode)
 
 
+@mcp.tool()
+def song_automation(path: str, track: str, param: str = "volume") -> dict:
+    """Read a track's fader automation points (C1/C2).
+
+    Times are beats. Volume points carry linear gain and dB; pan
+    points carry pan on the intuitive scale (0 = left, 1 = right).
+    """
+    return mcp_tools.get_automation(path, track, param)
+
+
+@mcp.tool()
+def song_set_automation(source: str, dest: str, track: str, param: str,
+                        points: list) -> dict:
+    """Replace a track's fader automation in a NEW .song (C1/C2).
+
+    points: [{"start": beats or null on the first point, plus "db" or
+    "gain" for volume, "pan" (0 = left, 1 = right) for pan, or
+    "value" in raw envelope units}]. The track must already carry an
+    automation region for the parameter (the DAW writes a flat
+    default for every track).
+    """
+    return mcp_tools.set_automation_song(source, dest, track, param,
+                                         points)
+
+
+@mcp.tool()
+def song_fade(source: str, dest: str, track: str, param: str,
+              start: float, end: float, from_db: float = None,
+              to_db: float = None, from_pan: float = None,
+              to_pan: float = None, steps: int = 16,
+              curve: str = "linear") -> dict:
+    """Draw a fade on a track's automation in a NEW .song (C1/C2).
+
+    Holds the from-value until start (beats), then ramps to the
+    to-value at end. Volume endpoints are dB; pan endpoints are
+    0 = left .. 1 = right. curve: "linear", "exp", "log".
+    """
+    return mcp_tools.fade_automation_song(source, dest, track, param,
+                                          start, end, from_db, to_db,
+                                          from_pan, to_pan, steps,
+                                          curve)
+
+
+@mcp.tool()
+def song_ducking(source: str, dest: str, track: str,
+                 source_performance: str, depth_db: float,
+                 attack: float = 0.05, release: float = 1.0,
+                 base_db: float = None, pitch: int = None) -> dict:
+    """Draft volume ducking in a NEW .song (C3).
+
+    Dips the track's volume by depth_db at every note of
+    source_performance (optionally one MIDI pitch, e.g. the kick).
+    A drawn draft, not a sidechain compressor.
+    """
+    return mcp_tools.ducking_song(source, dest, track,
+                                  source_performance, depth_db, attack,
+                                  release, base_db, pitch)
+
+
+@mcp.tool()
+def song_mixer_snapshot(path: str) -> dict:
+    """Capture every channel's gain / pan / mute / solo (C4).
+
+    Returns a snapshot dict to keep; pass it to song_mixer_restore
+    to re-apply the state to a copy of the song later.
+    """
+    return mcp_tools.mixer_snapshot(path)
+
+
+@mcp.tool()
+def song_mixer_restore(source: str, dest: str, snapshot: dict) -> dict:
+    """Re-apply a mixer snapshot in a NEW .song (C4).
+
+    Channels are matched by index and verified by kind+name; a
+    mismatch aborts instead of writing to the wrong channels.
+    """
+    return mcp_tools.mixer_restore(source, dest, snapshot)
+
+
+@mcp.tool()
+def song_copy_channel(from_source: str, to_source: str, to_dest: str,
+                      channel: dict, target: dict = None) -> dict:
+    """Copy one channel's gain / pan / mute / solo to another song (C5).
+
+    channel selects the source channel (index / label / kind+name);
+    target selects the destination channel (default: same selector).
+    The destination is written as a NEW .song.
+    """
+    return mcp_tools.copy_channel(from_source, to_source, to_dest,
+                                  channel, target)
+
+
 def main():
     mcp.run()
 

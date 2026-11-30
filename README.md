@@ -57,6 +57,14 @@ language. Things that work today:
   generated as linear / exponential fades, and any automation
   envelope the DAW stores (CC, plug-in parameters, …) can be read
   and written by name.
+- **Shape the mix over time** — "Fade the guitars out over the last
+  eight bars." "Duck the bass against the kick." "Start the intro
+  hard left and bring it back to centre." Volume and pan automation
+  can be read and drawn (individual points, generated fades, ducking
+  drafts), the whole mixer's state can be captured as a snapshot and
+  restored later, and one channel's settings can be copied into
+  another song. Mixer settings now include mute and solo alongside
+  gain and pan.
 - **Check a render against a reference** — "Compare this mixdown with
   the reference WAV and tell me if anything measurably changed."
   (`listen_compare.py`, runs locally with ffmpeg.)
@@ -64,9 +72,11 @@ language. Things that work today:
 Every edit lands in a **new** `.song` file. Your original is never
 touched, so you can always go back.
 
-Current limits: fader automation can be read but not written yet, and
-audio files can't be placed into a song yet. If it plays in the DAW,
-it can be inspected; if it's notes, CC, static mixer settings or a
+Current limits: audio files can't be placed into a song yet, and
+automation can only be written on tracks that already carry an
+automation region (the DAW writes a flat default for every track, so
+in practice that is all of them). If it plays in the DAW, it can be
+inspected; if it's notes, CC, mixer settings, fader automation or a
 preset state, it can be edited.
 
 ## Quickstart
@@ -143,7 +153,7 @@ with `listen_compare.py`) to confirm it behaves as expected.
 | `song_mixer` | Read mixer channel gain / pan and fader automation |
 | `song_copy` | Copy of a song file, preserving every entry's contents |
 | `song_edit` | Add / delete / update notes, set or remove controllers |
-| `song_set_mixer` | Write channel gain / pan into a new copy |
+| `song_set_mixer` | Write channel gain / pan / mute / solo into a new copy |
 | `song_presets` | List plug-in preset entries in a song |
 | `song_preset_params` | Read parameters of a preset (driver-based, see below) |
 | `song_set_preset_param` | Write a preset parameter into a new copy |
@@ -171,6 +181,13 @@ with `listen_compare.py`) to confirm it behaves as expected.
 | `song_export_midi` | Export tracks to a Standard MIDI File |
 | `song_import_midi` | Import a Standard MIDI File into tracks |
 | `song_paste_progression` | Paste chord names (e.g. "Dm7 G7 Cmaj7") as notes |
+| `song_automation` | Read a track's volume / pan automation points |
+| `song_set_automation` | Replace a track's volume / pan automation |
+| `song_fade` | Draw a fade on a track's volume / pan automation |
+| `song_ducking` | Draft volume ducking against another track's notes |
+| `song_mixer_snapshot` | Capture all channels' gain / pan / mute / solo |
+| `song_mixer_restore` | Re-apply a mixer snapshot to a copy |
+| `song_copy_channel` | Copy one channel's settings to another song |
 
 ### Preset parameter drivers
 

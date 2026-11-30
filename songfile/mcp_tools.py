@@ -12,7 +12,7 @@ import os
 import re
 import zipfile
 
-from . import xformat
+from . import mixer, xformat
 from .musicx import parse_musicx
 from .song import SongFile
 
@@ -664,3 +664,213 @@ def paste_progression_song(source: str, dest: str, performance,
             style=style, velocity=velocity, start_beat=start_beat,
             mode=mode)
     return _one_perf_result(source, dest, name, result)
+
+
+# --- C series: automation, snapshots, channel copy ---------------------
+
+def get_automation(source: str, track: str, param: str = "volume") -> dict:
+    """Read a track's fader automation points (C1/C2).
+
+    Times are beats. Volume points are annotated with linear ``gain``
+    and ``db``; pan points with ``pan`` on the intuitive scale
+    (0 = left, 0.5 = centre, 1 = right). ``value`` is always the raw
+    envelope-domain value the file stores.
+    """
+    with SongFile(source) as song:
+        out = song.automation(track, param)
+    if param == "volume":
+        for p in out["points"]:
+            gain = mixer.gain_from_env(p["value"])
+            p["gain"] = gain
+            p["db"] = mixer.db_from_gain(gain)
+    else:
+        for p in out["points"]:
+            p["pan"] = mixer.pan_from_stored(p["value"])
+    return out
+
+
+def _auto_point_to_env(param, p):
+    if "value" in p:
+        value = float(p["value"])
+    elif param == "volume":
+        if "db" in p:
+            value = mixer.env_from_db(p["db"])
+        elif "gain" in p:
+            value = mixer.env_from_gain(p["gain"])
+        else:
+            raise ValueError("volume points need one of db / gain / value")
+    else:
+        if "pan" in p:
+            value = mixer.pan_to_stored(p["pan"])
+        else:
+            raise ValueError("pan points need one of pan / value")
+    out = {"value": value}
+    if p.get("start") is not None:
+        out["start"] = p["start"]
+    return out
+
+
+def set_automation_song(source: str, dest: str, track: str, param: str,
+                        points: list) -> dict:
+    """Replace a track's fader automation in a copy (C1/C2).
+
+    Each point: {start (beats; omit on the first point for the initial
+    value), plus db or gain (volume) or pan (pan, intuitive scale) or
+    value (raw envelope units)}. Only the track's .envelopex entry
+    changes. The track must already carry an automation region for
+    the parameter (Studio One writes a flat default for every track).
+    """
+    env_points = [_auto_point_to_env(param, p) for p in points]
+    with SongFile(source) as song:
+        return song.set_automation_copy(dest, track, param, env_points)
+
+
+def fade_automation_song(source: str, dest: str, track: str, param: str,
+                         start: float, end: float, from_db: float = None,
+                         to_db: float = None, from_pan: float = None,
+                         to_pan: float = None, steps: int = 16,
+                         curve: str = "linear") -> dict:
+    """Draw a fade on a track's automation in a copy (C1/C2).
+
+    Holds the from-value until ``start`` (beats), then ramps to the
+    to-value at ``end``. Volume endpoints are dB, pan endpoints are
+    on the intuitive scale (0 = left, 1 = right). Replaces the
+    track's whole automation for the parameter.
+    """
+    if param == "volume":
+        if from_db is None or to_db is None:
+            raise ValueError("volume fades need from_db and to_db")
+        from_value = mixer.env_from_db(from_db)
+        to_value = mixer.env_from_db(to_db)
+    elif param == "pan":
+        if from_pan is None or to_pan is None:
+            raise ValueError("pan fades need from_pan and to_pan")
+        from_value = mixer.pan_to_stored(from_pan)
+        to_value = mixer.pan_to_stored(to_pan)
+    else:
+        raise ValueError(f"param must be 'volume' or 'pan': {param!r}")
+    with SongFile(source) as song:
+        return song.fade_automation_copy(dest, track, param, from_value,
+                                         to_value, start, end,
+                                         steps=steps, curve=curve)
+
+
+def ducking_song(source: str, dest: str, track: str,
+                 source_performance: str, depth_db: float,
+                 attack: float = 0.05, release: float = 1.0,
+                 base_db: float = None, pitch: int = None) -> dict:
+    """Draft volume ducking on a track in a copy (C3).
+
+    Dips the track's volume by ``depth_db`` at every note of
+    ``source_performance`` (optionally a single MIDI ``pitch``, e.g.
+    the kick). ``base_db`` defaults to the track's current first
+    envelope value. This is a drawn draft, not a sidechain
+    compressor: it does not follow the source's dynamics.
+    """
+    with SongFile(source) as song:
+        if base_db is not None:
+            base = mixer.env_from_db(base_db)
+        else:
+            current = song.automation(track, "volume")
+            if current["points"]:
+                base = current["points"][0]["value"]
+            else:
+                base = None
+                for ch in song.channels():
+                    if ch.label == track:
+                        base = mixer.env_from_gain(ch.gain)
+                        break
+                if base is None:
+                    raise ValueError(
+                        "base_db could not be derived; pass base_db")
+        depth = base * (1.0 - 10.0 ** (-float(depth_db) / 20.0))
+        return song.ducking_copy(dest, track, source_performance, depth,
+                                 attack=attack, release=release,
+                                 base=base, pitch=pitch)
+
+
+def mixer_snapshot(source: str) -> dict:
+    """Capture every channel's gain / pan / mute / solo (C4).
+
+    Returns a JSON-serialisable snapshot dict; pass it back to
+    mixer_restore to re-apply the state to any copy of the song
+    (channels are matched by index, verified by kind+name).
+    """
+    with SongFile(source) as song:
+        channels = [{"index": i, "kind": c.kind, "name": c.name,
+                     "label": c.label, "gain": c.gain, "pan": c.pan,
+                     "mute": c.muted, "solo": c.solo}
+                    for i, c in enumerate(song.channels())]
+    return {"format": "studio-one-file/mixer-snapshot-1",
+            "channels": channels}
+
+
+def mixer_restore(source: str, dest: str, snapshot: dict) -> dict:
+    """Re-apply a mixer snapshot to a copy of a song (C4).
+
+    Channels are matched by index and verified against kind+name;
+    a mismatch aborts the restore instead of writing gains onto the
+    wrong channels.
+    """
+    if snapshot.get("format") != "studio-one-file/mixer-snapshot-1":
+        raise ValueError("not a mixer snapshot (format mismatch)")
+    with SongFile(source) as song:
+        current = song.channels()
+        settings = []
+        unchanged = 0
+        for snap_ch in snapshot["channels"]:
+            i = snap_ch["index"]
+            if not 0 <= i < len(current):
+                raise ValueError(
+                    f"snapshot channel index out of range: {i}")
+            cur = current[i]
+            if cur.kind != snap_ch["kind"] or cur.name != snap_ch["name"]:
+                raise ValueError(
+                    f"snapshot channel {i} is "
+                    f"{snap_ch['kind']}/{snap_ch['name']} but the target "
+                    f"has {cur.kind}/{cur.name}; refusing to restore")
+            described = song.channel_settings({"index": i})
+            setting = {"index": i, "gain": snap_ch["gain"]}
+            if snap_ch.get("pan") is not None:
+                setting["pan"] = snap_ch["pan"]
+            if "mute" in described:
+                setting["mute"] = bool(snap_ch.get("mute"))
+            if "solo" in described:
+                setting["solo"] = bool(snap_ch.get("solo"))
+            # Skip channels already in the snapshot state: the mixer
+            # writer refuses no-op settings by design.
+            same = (described["gain"] == snap_ch["gain"]
+                    and described.get("pan") == snap_ch.get("pan")
+                    and described.get("mute", snap_ch.get("mute"))
+                    == snap_ch.get("mute")
+                    and described.get("solo", snap_ch.get("solo"))
+                    == snap_ch.get("solo"))
+            if same:
+                unchanged += 1
+                continue
+            settings.append(setting)
+        results = song.mixer_copy(dest, settings)
+    return {"restored": len(settings), "unchanged": unchanged,
+            "results": results}
+
+
+def copy_channel(from_source: str, to_source: str, to_dest: str,
+                 channel: dict, target: dict = None) -> dict:
+    """Copy one channel's gain / pan / mute / solo to another song (C5).
+
+    ``channel`` selects the source channel (index / label / kind+name,
+    as in set_mixer); ``target`` selects the destination channel and
+    defaults to the same selector.
+    """
+    with SongFile(from_source) as song:
+        source_settings = song.channel_settings(channel)
+    setting = dict(target or channel)
+    setting["gain"] = source_settings["gain"]
+    if source_settings.get("pan") is not None:
+        setting["pan"] = source_settings["pan"]
+    for key in ("mute", "solo"):
+        if key in source_settings:
+            setting[key] = source_settings[key]
+    with SongFile(to_source) as song:
+        results = song.mixer_copy(to_dest, [setting])
+    return {"from": source_settings, "results": results}
