@@ -20,20 +20,41 @@ from dataclasses import dataclass, field
 from .musicx import parse_musicx, MusicPerformance
 
 
+# HTML entities older Studio One versions wrote into song.xml; none
+# of them are predefined XML entities, so map them to numeric
+# character references before parsing (fallback path only).
+_HTML_ENTITIES = {
+    "nbsp": "#160", "copy": "#169", "reg": "#174", "trade": "#8482",
+    "hellip": "#8230", "ndash": "#8211", "mdash": "#8212",
+    "lsquo": "#8216", "rsquo": "#8217", "ldquo": "#8220",
+    "rdquo": "#8221",
+}
+
+
 def _xml_root(data: bytes):
     text = data.decode("utf-8-sig")
     try:
         return ET.fromstring(text)
     except ET.ParseError:
-        # Studio One writes attribute prefixes such as x:id without
-        # declaring the namespace. Declare every prefix that appears in
-        # an attribute name on the root element, then parse again.
         import re
-        prefixes = sorted(set(re.findall(r"\s([A-Za-z_][\w.-]*):[\w.-]+\s*=", text)))
-        if not prefixes:
-            raise
-        decls = "".join(f' xmlns:{p}="urn:presonus:{p}"' for p in prefixes)
-        text = re.sub(r"<([A-Za-z][\w:.-]*)", r"<\1" + decls, text, count=1)
+        # Older files use HTML entities such as &nbsp; that XML does
+        # not define; rewrite the known ones as numeric references.
+        text = re.sub(
+            r"&(%s);" % "|".join(_HTML_ENTITIES),
+            lambda m: "&%s;" % _HTML_ENTITIES[m.group(1)], text)
+        # Studio One writes attribute prefixes such as x:id without
+        # declaring the namespace. Declare every prefix that appears
+        # in an attribute name on the root element, then parse again.
+        prefixes = sorted(
+            p for p in set(re.findall(
+                r"\s([A-Za-z_][\w.-]*):[\w.-]+\s*=", text))
+            if p not in ("xmlns", "xml")
+            and "xmlns:%s=" % p not in text)
+        if prefixes:
+            decls = "".join(
+                f' xmlns:{p}="urn:presonus:{p}"' for p in prefixes)
+            text = re.sub(r"<([A-Za-z][\w:.-]*)", r"<\1" + decls,
+                          text, count=1)
         return ET.fromstring(text)
 
 

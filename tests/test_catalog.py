@@ -88,6 +88,21 @@ def test_catalog_missing_folder(tmp_path):
         mcp_tools.catalog(str(tmp_path / "nope"))
 
 
+def test_old_file_html_entity(tmp_path):
+    # Older Studio One versions wrote HTML entities (&nbsp;) into
+    # song.xml; the reader must still parse such files (found in the
+    # wild by the full-library G1 scan: 3 files from 2019).
+    xml = SONG_XML.replace('name="Lead"', 'name="Lead&nbsp;Synth"')
+    path = str(tmp_path / "old.song")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Song/song.xml", xml)
+        z.writestr("Devices/audiomixer.xml", AUDIOMIXER_XML)
+        z.writestr("Performances/Lead/Lead(0).musicx", _musicx([]))
+    entry = mcp_tools.catalog(str(tmp_path))["songs"][0]
+    assert "error" not in entry
+    assert entry["tracks"][0]["name"] == "Lead\u00a0Synth"
+
+
 # --- G2: health ---------------------------------------------------------
 
 
