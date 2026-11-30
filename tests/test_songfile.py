@@ -87,6 +87,35 @@ def _make_song(tmp_path):
 
 # --- unit tests -------------------------------------------------------
 
+def _note_no_id(start, pitch, length, velocity):
+    return (b"{" + _member("start", _vdouble(start))
+            + _member("pitch", _vint(pitch))
+            + _member("length", _vdouble(length))
+            + _member("velocity", _vdouble(velocity)) + b"}")
+
+
+def test_parse_musicx_without_note_id():
+    # Studio One 4-era performances carry no noteId member; the notes
+    # must still parse (numbered sequentially), not fall to other_events.
+    perf = parse_musicx(_musicx([
+        _note_no_id(0.0, 36, 0.25, 1.0),
+        _note_no_id(0.5, 42, 0.25, 0.8),
+    ]))
+    assert [n.pitch for n in perf.notes] == [36, 42]
+    assert [n.note_id for n in perf.notes] == [1, 2]
+    assert perf.other_events == []
+
+
+def test_is_drum_folder():
+    from songfile.song import _is_drum_folder
+    for name in ("5 KICK", "5 Snare 1", "5 hat", "Tom-Low", "Hihat",
+                 "Crash 2", "Ride", "Tam 1", "6 Drums", "ドラム"):
+        assert _is_drum_folder(name), name
+    for name in ("Guitar.Close", "Org", "Custom Synth", "8 Bass A",
+                 "Piano", "Str Stack", "アタッチメント"):
+        assert not _is_drum_folder(name), name
+
+
 def test_parse_musicx_int_encodings():
     perf = parse_musicx(_musicx([
         _note(0.0, 36, 1, 0.25, 1.0),

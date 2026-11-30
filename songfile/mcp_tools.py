@@ -220,6 +220,170 @@ def transplant_preset(source: str, dest: str, entry: str,
             "verified": _verify(source, dest, [entry])}
 
 
+def analyze_chords(path: str, segment_beats: float = None) -> dict:
+    """Chord progression + key estimate for a whole song (A1/A2/A8).
+
+    Segments are one bar by default (segment_beats=2 gives half bars
+    at 4/4). Drum tracks are excluded from the harmony. The result
+    includes substitution/borrowing suggestions (data only; apply one
+    by passing its index to song_chord_guide's ``substitution``).
+    """
+    from . import chords as chord_mod
+
+    with SongFile(path) as song:
+        a = song.chord_analysis(segment_beats=segment_beats)
+        sugg = chord_mod.suggest_substitutions(a["segments"], a["key"])
+        return {
+            "bpm": round(a["bpm"], 2),
+            "time_signature": list(a["time_signature"]),
+            "note_count": a["note_count"],
+            "key": {"name": a["key"].name, "root": a["key"].root,
+                    "mode": a["key"].mode,
+                    "confidence": round(a["key"].confidence, 3)},
+            "segments": [
+                {"index": s.index, "bar": s.bar,
+                 "beat_in_bar": s.beat_in_bar,
+                 "start_sec": round(s.start_sec, 3),
+                 "chord": s.name, "confidence": s.confidence,
+                 "carried": s.carried}
+                for s in a["segments"]],
+            "suggestions": [
+                {"index": i, "segment_index": s.segment_index,
+                 "bar": s.bar, "kind": s.kind, "from": s.from_name,
+                 "to": s.to_name, "reason": s.reason}
+                for i, s in enumerate(sugg)],
+        }
+
+
+def check_chords(path: str, performance=None) -> dict:
+    """Non-chord-tone findings for a song or one performance (A4).
+
+    kind "scale" = in the key's scale but outside the chord (usually
+    a passing tone); kind "out" = outside both.
+    """
+    from . import chords as chord_mod
+
+    with SongFile(path) as song:
+        a = song.chord_analysis()
+        spb = a["sec_per_beat"]
+        if performance is not None:
+            name = resolve_performance(song, performance)
+            perf = parse_musicx(song.read(name))
+            notes = [(n.start * spb, n.length * spb, n.pitch)
+                     for n in perf.notes]
+            targets = [(name, notes)]
+        else:
+            targets = []
+            for name in song.performance_names():
+                parts = name.split("/")
+                folder = parts[1] if len(parts) > 2 else ""
+                if "drum" in folder.lower() or "ドラム" in folder:
+                    continue  # kit pieces are not harmony; skip drums
+                perf = parse_musicx(song.read(name))
+                targets.append(
+                    (name, [(n.start * spb, n.length * spb, n.pitch)
+                            for n in perf.notes]))
+        findings = []
+        for name, notes in targets:
+            for f in chord_mod.non_chord_tones(
+                    notes, a["segments"], a["sec_per_beat"], a["key"]):
+                findings.append({"performance": name, **f})
+        return {"key": a["key"].name, "total": len(findings),
+                "out": sum(1 for f in findings if f["kind"] == "out"),
+                "scale": sum(1 for f in findings if f["kind"] == "scale"),
+                "findings": findings}
+
+
+def chord_track_info(path: str) -> dict:
+    """The song's ChordTrack, decoded (A5): each event with its
+    position in beats and seconds and its spelled chord name."""
+    with SongFile(path) as song:
+        track = song.chord_track()
+        return {"chord_track": track,
+                "event_count": len(track["events"]) if track else 0}
+
+
+def write_chord_track(source: str, dest: str) -> dict:
+    """Write the analysed progression into the ChordTrack (A5).
+
+    The destination is a NEW .song (the source is never modified);
+    only Song/song.xml changes. Consecutive identical chords are
+    merged into one event. Roots are spelled to match the song's
+    key signature.
+    """
+    with SongFile(source) as song:
+        events = song.write_chord_track_copy(dest)
+    return {"dest": dest, "events_written": len(events),
+            "events": events,
+            "verified": _verify(source, dest, ["Song/song.xml"])}
+
+
+def write_chord_guide(source: str, dest: str, performance,
+                      style: str = "guide", base_octave: int = None,
+                      substitution: int = None) -> dict:
+    """Generate chord guide / pattern notes into a performance (A3/A6).
+
+    The target performance should be an empty guide track prepared in
+    the DAW; the generated notes are appended to it in a NEW .song.
+    style: "guide" (block chords), "bass", "arpeggio", "strum".
+    ``substitution`` is an index into song_chords' suggestions; that
+    one segment's chord is replaced before generating.
+    """
+    from . import chords as chord_mod
+
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        a = song.chord_analysis()
+        segments = a["segments"]
+        if substitution is not None:
+            sugg = chord_mod.suggest_substitutions(segments, a["key"])
+            segments = chord_mod.apply_substitution(
+                segments, sugg[substitution])
+        if style == "guide":
+            notes = chord_mod.guide_notes(
+                segments, base_octave=base_octave or 4)
+        else:
+            notes = chord_mod.pattern_notes(
+                segments, style, a["sec_per_beat"],
+                beats_per_bar=a["time_signature"][0],
+                base_octave=base_octave or 2)
+        results = song.write_notes_copy(dest, name, notes)
+    return {"source": source, "dest": dest, "performance": name,
+            "style": style, "notes_added": len(notes),
+            "results": results[name],
+            "verified": _verify(source, dest, [name])}
+
+
+def transpose_song(source: str, dest: str, semitones: int,
+                   performance=None) -> dict:
+    """Transpose all notes (or one performance's) in a NEW .song (A7).
+
+    Fails before writing if any note would leave the 0..127 range.
+    Drum performances are transposed too when no performance is
+    given — pass a performance to limit the scope.
+    """
+    with SongFile(source) as song:
+        name = (resolve_performance(song, performance)
+                if performance is not None else None)
+        counts = song.transpose_copy(dest, semitones, name)
+    edited = sorted(counts)
+    return {"source": source, "dest": dest, "semitones": semitones,
+            "transposed": counts,
+            "verified": _verify(source, dest, edited)}
+
+
+def snap_chords(source: str, dest: str, performance,
+                include_scale: bool = False) -> dict:
+    """Snap a performance's non-chord tones to the nearest chord tone
+    and save as a NEW .song (A4 write side)."""
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        result = song.chord_snap_copy(dest, name,
+                                      include_scale=include_scale)
+    return {"source": source, "dest": dest, "performance": name,
+            **result, "verified": _verify(source, dest, [name])}
+
+
 def copy_song(source: str, dest: str) -> dict:
     with SongFile(source) as song:
         song.resave_copy(dest)
@@ -284,3 +448,219 @@ def edit_song(source: str, dest: str, performance, operations) -> dict:
             for e in after.controller_envelopes],
         "verified": _verify(source, dest, [name]),
     }
+
+
+# ------------------------------------------------------------ B series
+
+def _one_perf_result(source, dest, name, result):
+    return {"source": source, "dest": dest, "performance": name,
+            **result, "verified": _verify(source, dest, [name])}
+
+
+def quantize_song(source: str, dest: str, performance, grid: float,
+                  strength: float = 1.0, quantize_length: bool = False,
+                  velocity_steps=None) -> dict:
+    """Quantize one performance's notes in a NEW .song (B1)."""
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        result = song.quantize_copy(dest, name, grid, strength=strength,
+                                    quantize_length=quantize_length,
+                                    velocity_steps=velocity_steps)
+    return _one_perf_result(source, dest, name, result)
+
+
+def humanize_song(source: str, dest: str, performance,
+                  timing: float = 0.0, velocity: float = 0.0,
+                  length: float = 0.0, seed: int = 1) -> dict:
+    """Humanize one performance's notes in a NEW .song (B2, seeded)."""
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        result = song.humanize_copy(dest, name, timing=timing,
+                                    velocity=velocity, length=length,
+                                    seed=seed)
+    return _one_perf_result(source, dest, name, result)
+
+
+def shape_velocity_song(source: str, dest: str, performance, mode: str,
+                        params: dict = None) -> dict:
+    """Reshape velocities (scale/compress/ramp/curve) in a NEW .song (B3)."""
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        result = song.velocity_shape_copy(dest, name, mode,
+                                          **(params or {}))
+    return _one_perf_result(source, dest, name, result)
+
+
+def duplicate_range_song(source: str, dest: str, performance,
+                         start: float, end: float, offsets: list) -> dict:
+    """Copy the notes inside [start, end) beats to each offset (B4)."""
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        result = song.duplicate_range_copy(dest, name, start, end, offsets)
+    return _one_perf_result(source, dest, name, result)
+
+
+def expand_loop_song(source: str, dest: str, performance,
+                     loop_start: float, loop_end: float,
+                     times: int) -> dict:
+    """Repeat a loop region back to back in a NEW .song (B4)."""
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        result = song.expand_loop_copy(dest, name, loop_start, loop_end,
+                                       times)
+    return _one_perf_result(source, dest, name, result)
+
+
+def transfer_notes_song(source: str, dest: str, source_performance,
+                        target_performance, mode: str) -> dict:
+    """Transfer rhythm or pitch between two performances (B5)."""
+    with SongFile(source) as song:
+        src_name = resolve_performance(song, source_performance)
+        tgt_name = resolve_performance(song, target_performance)
+        result = song.transfer_copy(dest, src_name, tgt_name, mode)
+    return {"source": source, "dest": dest, **result,
+            "verified": _verify(source, dest, [tgt_name])}
+
+
+def transform_notes_song(source: str, dest: str, performance, mode: str,
+                         params: dict = None) -> dict:
+    """Geometric transforms (retrograde/inversion/octave/range) (B6)."""
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        result = song.transform_copy(dest, name, mode, **(params or {}))
+    return _one_perf_result(source, dest, name, result)
+
+
+def drum_remap_song(source: str, dest: str, performance, mapping: dict = None,
+                    map_name: str = None, drop_unmapped: bool = False) -> dict:
+    """Remap drum pitches through a map in a NEW .song (B9).
+
+    ``mapping`` is {from_pitch: to_pitch}; ``map_name`` selects a
+    registered map from songfile.drum_maps.NAMED_MAPS (only "gm",
+    the identity reference, is bundled).
+    """
+    from . import drum_maps
+
+    if map_name is not None:
+        if map_name not in drum_maps.NAMED_MAPS:
+            raise ValueError(f"unknown drum map: {map_name!r}")
+        mapping = drum_maps.NAMED_MAPS[map_name]
+    if not mapping:
+        raise ValueError("a mapping or map_name is required")
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        result = song.drum_remap_copy(dest, name, mapping,
+                                      drop_unmapped=drop_unmapped)
+    return _one_perf_result(source, dest, name, result)
+
+
+def ghost_notes_song(source: str, dest: str, performance, pitch: int,
+                     grid: float, velocity: float = 0.25, seed: int = 1,
+                     density: float = 1.0) -> dict:
+    """Add quiet ghost notes of one pitch on a grid (B10)."""
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        result = song.ghost_notes_copy(dest, name, pitch, grid,
+                                       velocity=velocity, seed=seed,
+                                       density=density)
+    return _one_perf_result(source, dest, name, result)
+
+
+def hat_openness_song(source: str, dest: str, performance,
+                      hat_pitch: int = 42, open_pitch: int = 46,
+                      grid: float = 0.5, open_every: int = 4) -> dict:
+    """Turn every Nth closed-hat note into an open hat (B10)."""
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        result = song.hat_openness_copy(dest, name, hat_pitch, open_pitch,
+                                        grid, open_every=open_every)
+    return _one_perf_result(source, dest, name, result)
+
+
+def cc_curve_song(source: str, dest: str, performance, cc: int,
+                  from_value: float, to_value: float, start: float,
+                  end: float, steps: int = 8, curve: str = "linear",
+                  title: str = None) -> dict:
+    """Generate a CC fade curve into a NEW .song (B7)."""
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        result = song.cc_curve_copy(
+            dest, name, cc, title or _CC_TITLES.get(cc, ""),
+            from_value, to_value, start, end, steps=steps, curve=curve)
+    return _one_perf_result(source, dest, name, result)
+
+
+def get_envelopes(path: str, performance) -> dict:
+    """List every envelope of a performance, any identity (B8 read)."""
+    with SongFile(path) as song:
+        name = resolve_performance(song, performance)
+        envs = song.envelopes(name)
+    return {"path": path, "performance": name, "envelopes": envs}
+
+
+def set_envelope_song(source: str, dest: str, performance, identity: str,
+                      title: str, points: list) -> dict:
+    """Set an envelope by identity in a NEW .song (B8 write).
+
+    ``points`` is a list of {"value": 0..1, "start": beats or null}.
+    Works for any identity the DAW stores (CC lives under
+    "Control/<n>"; VST parameters under "{uid}/vst-p<n>").
+    """
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        result = song.set_envelope_copy(dest, name, identity, title,
+                                        points)
+    return _one_perf_result(source, dest, name, result)
+
+
+def export_midi(path: str, out_path: str, performances: list = None) -> dict:
+    """Export performances to a Standard MIDI File (B11 out)."""
+    with SongFile(path) as song:
+        names = None
+        if performances is not None:
+            names = [resolve_performance(song, p) for p in performances]
+        result = song.export_smf(out_path, names)
+    return {"path": path, **result}
+
+
+def import_midi(source: str, dest: str, midi_path: str, track_map: dict,
+                mode: str = "replace") -> dict:
+    """Import a Standard MIDI File into performances (B11 in).
+
+    ``track_map`` maps an SMF track index (as a string, e.g. "0") or
+    track name to a performance name or index in the song.
+    """
+    with SongFile(source) as song:
+        normalized = {}
+        for key, value in track_map.items():
+            try:
+                key = int(key)
+            except (TypeError, ValueError):
+                pass
+            normalized[key] = resolve_performance(song, value)
+        result = song.import_smf_copy(dest, midi_path, normalized,
+                                      mode=mode)
+    edited = sorted({i["performance"] for i in result["imported"]})
+    return {"source": source, "dest": dest, **result,
+            "verified": _verify(source, dest, edited)}
+
+
+def paste_progression_song(source: str, dest: str, performance,
+                           chords: list, beats_per_chord: float = 4.0,
+                           style: str = "block", velocity: float = 0.8,
+                           start_beat: float = 0.0,
+                           mode: str = "append") -> dict:
+    """Paste a chord progression as notes into a NEW .song (B12).
+
+    ``chords`` is a list of chord names like ["Dm7", "G7", "Cmaj7"].
+    style "block" writes root-position chord tones, "root" the root
+    only. mode "append" adds to the performance, "replace" clears it
+    first.
+    """
+    with SongFile(source) as song:
+        name = resolve_performance(song, performance)
+        result = song.paste_progression_copy(
+            dest, name, chords, beats_per_chord=beats_per_chord,
+            style=style, velocity=velocity, start_beat=start_beat,
+            mode=mode)
+    return _one_perf_result(source, dest, name, result)

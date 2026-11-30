@@ -37,6 +37,41 @@ def _xml_root(data: bytes):
         return ET.fromstring(text)
 
 
+_DRUM_TOKENS = {"drum", "drums", "kick", "snare", "hat", "hihat", "tom",
+                "toms", "tam", "crash", "ride", "cymbal", "cymbals", "clap",
+                "perc", "percussion", "shaker"}
+_DRUM_SUBSTRINGS = ("ドラム", "太鼓", "ハット", "スネア", "キック", "タム",
+                    "クラッシュ")
+
+
+def _is_drum_folder(folder: str) -> bool:
+    """True when a performance folder (= track) name denotes drums.
+
+    Kit pieces are matched as whole name tokens ("5 KICK", "Tom-Low",
+    "Hihat") so harmonic tracks like "Custom Synth" stay included;
+    Japanese kit names are matched as substrings.
+    """
+    if any(s in folder for s in _DRUM_SUBSTRINGS):
+        return True
+    tokens = "".join(c if c.isalnum() else " " for c in folder.lower()).split()
+    return any(t in _DRUM_TOKENS for t in tokens)
+
+
+_ATTACHMENT_FOLDERS = {"アタッチメント", "Attachments", "Attachment"}
+
+
+def _is_attachment_folder(folder: str) -> bool:
+    """True for the .song container's attachment performances.
+
+    These belong to the Scratch Pad / attached material, not to the
+    main timeline (confirmed by the song owner, 2026-11-29): trial
+    copies and leftovers that can sit in another key or arrangement
+    version. Across 10 real songs, analyses dominated by attachment
+    notes degraded measurably, so they are excluded by default.
+    """
+    return folder in _ATTACHMENT_FOLDERS
+
+
 @dataclass
 class Track:
     name: str
@@ -90,7 +125,7 @@ class SongFile:
             tracks.append(Track(
                 name=el.get("name"),
                 media_type=el.get("mediaType"),
-                track_number=int(el.get("trackNumber")),
+                track_number=int(el.get("trackNumber") or 0),
                 muted=el.get("mute") == "1",
                 parts=parts,
             ))
@@ -334,6 +369,690 @@ class SongFile:
                 "size_before": len(self.read(name)),
                 "size_after": len(donor_bytes),
                 "forced": bool(force and target.class_id != donor.class_id)}
+
+
+    # -- tempo / signature / chord track (Song/song.xml) -----------------
+
+    def tempo_segments(self):
+        """[(start_beat, sec_per_beat)] from the TempoMap, sorted.
+
+        The TempoMapSegment ``tempo`` attribute is the beat period in
+        seconds (verified against the reference song: 0.4288 s/beat
+        = 139.9 BPM).
+        """
+        root = _xml_root(self.read("Song/song.xml"))
+        out = []
+        for el in root.iter("TempoMapSegment"):
+            out.append((float(el.get("start")), float(el.get("tempo"))))
+        return sorted(out)
+
+    def sec_per_beat(self):
+        segs = self.tempo_segments()
+        return segs[0][1] if segs else None
+
+    def bpm(self):
+        spb = self.sec_per_beat()
+        return 60.0 / spb if spb else None
+
+    def time_signature(self):
+        """(numerator, denominator) of the first TimeSignatureMap
+        segment, or None."""
+        root = _xml_root(self.read("Song/song.xml"))
+        for el in root.iter("TimeSignatureMapSegment"):
+            return (int(el.get("numerator")), int(el.get("denominator")))
+        return None
+
+    def key_fifths(self):
+        """The KeySignatureMap root: a circle-of-fifths index
+        (1 = G major / E minor), or 0 when unset. The scale string
+        ("major" / "minor" / "") is returned alongside as [1]."""
+        root = _xml_root(self.read("Song/song.xml"))
+        for el in root.iter("KeySignatureMap"):
+            for attr in el:
+                if attr.get("root") is not None:
+                    return (int(attr.get("root")),
+                            attr.get("scale") or "")
+        return (0, "")
+
+    def chord_track(self):
+        """The ChordTrack of song.xml, decoded (T-201 A5).
+
+        Event times are stored in beats; seconds use the song's
+        (first) tempo segment. Roots are circle-of-fifths indexes;
+        each event carries its spelled name ("Bbm7") built the same
+        way the DAW displays it. See songfile.chords for the format
+        notes. In songs where no chords were entered or detected,
+        the element exists but the event list is empty.
+        """
+        from . import chords as chord_mod
+
+        root = _xml_root(self.read("Song/song.xml"))
+        spb = self.sec_per_beat()
+        for el in root.iter("ChordTrack"):
+            events = []
+            for child in el:
+                if child.tag != "ChordEvent":
+                    continue
+                chord_attr = None
+                for sub in child:
+                    if sub.get("root") is not None:
+                        chord_attr = sub
+                if chord_attr is None:
+                    continue
+                fifths = int(chord_attr.get("root"))
+                tones = set()
+                extra = {}
+                slots = (chord_attr.get("intervals") or "").split()
+                # Two interval encodings exist in the wild: the "FF"
+                # form (FF = chord tone, a bare digit = added tone in
+                # extra) and a degree form (each slot holds its scale
+                # degree: 1, 3, 5, ...), seen on detected chord
+                # tracks saved by newer versions.
+                degree_format = "FF" not in slots
+                for i, v in enumerate(slots):
+                    if v == "FF":
+                        tones.add(i)
+                    elif v != "0":
+                        if degree_format:
+                            tones.add(i)
+                        else:
+                            extra[i] = v
+                start_b = float(child.get("start"))
+                # Some songs store chord events without a length
+                # (open-ended final event); treat as zero-length.
+                length_b = float(child.get("length") or 0)
+                events.append({
+                    "start_beats": start_b,
+                    "length_beats": length_b,
+                    "start_sec": start_b * spb if spb else None,
+                    "length_sec": length_b * spb if spb else None,
+                    "root_fifths": fifths,
+                    "root": chord_mod.fifths_name(fifths),
+                    "pitch_class": chord_mod.pc_of_fifths(fifths),
+                    "type": int(chord_attr.get("type") or 0),
+                    "tones": sorted(tones),
+                    "extra": extra,
+                    "name": chord_mod.decode_chord_name(
+                        fifths, tones, extra),
+                })
+            events.sort(key=lambda e: e["start_beats"])
+            return {"attributes": dict(el.attrib), "events": events}
+        return None
+
+    def write_chord_track_copy(self, dest_path, events=None):
+        """Write a new .song whose ChordTrack holds ``events``.
+
+        ``events`` is a list of dicts with start_beats, length_beats,
+        root_pc (pitch class) and quality (a CHORD_TEMPLATES key);
+        when omitted, the events come from this song's own chord
+        analysis, with consecutive identical chords merged. Only
+        Song/song.xml changes. Returns the events written (with
+        their spelled names). Same overwrite protections as
+        resave_copy.
+        """
+        import re
+
+        from . import chords as chord_mod
+
+        key_fifths, _scale = self.key_fifths()
+        if events is None:
+            spb = self.sec_per_beat()
+            if not spb:
+                raise ValueError("song has no tempo map")
+            analysis = self.chord_analysis()
+            merged = []
+            for seg in analysis["segments"]:
+                if seg.root is None:
+                    continue
+                start_b = seg.start_sec / spb
+                length_b = seg.length_sec / spb
+                if (merged and merged[-1]["root_pc"] == seg.root
+                        and merged[-1]["quality"] == seg.quality
+                        and abs(merged[-1]["start_beats"]
+                                + merged[-1]["length_beats"]
+                                - start_b) < 1e-6):
+                    merged[-1]["length_beats"] += length_b
+                else:
+                    merged.append({"start_beats": start_b,
+                                   "length_beats": length_b,
+                                   "root_pc": seg.root,
+                                   "quality": seg.quality})
+            events = merged
+        built = []
+        for ev in events:
+            fifths, iv_str, ctype = chord_mod.encode_chord_event(
+                ev["root_pc"], ev["quality"], key_fifths)
+            built.append({
+                "start_beats": float(ev["start_beats"]),
+                "length_beats": float(ev["length_beats"]),
+                "root_fifths": fifths, "intervals": iv_str,
+                "type": ctype,
+                "name": chord_mod.decode_chord_name(
+                    fifths,
+                    {i for i, v in enumerate(iv_str.split())
+                     if v == "FF"},
+                    {i: v for i, v in enumerate(iv_str.split())
+                     if v not in ("FF", "0")}),
+            })
+        # The DAW stores events in descending start order.
+        built.sort(key=lambda e: -e["start_beats"])
+        chunks = []
+        for ev in built:
+            chunks.append(
+                '\n\n\t\t\t\t<ChordEvent start="%s" timeFormat="2" '
+                'length="%s">\n\n\t\t\t\t\t<Attributes x:id="chord" '
+                'root="%d" intervals="%s" type="%d"/>\n\n\t\t\t\t'
+                '</ChordEvent>' % (
+                    repr(ev["start_beats"]), repr(ev["length_beats"]),
+                    ev["root_fifths"], ev["intervals"], ev["type"]))
+        text = self.read("Song/song.xml").decode("utf-8")
+        m = re.search(r"<ChordTrack\b[^>]*>(.*?)</ChordTrack>",
+                      text, re.S)
+        if not m:
+            if re.search(r"<ChordTrack\b[^>]*/>", text):
+                raise ValueError(
+                    "ChordTrack is self-closing; cannot add events")
+            raise ValueError("no ChordTrack element in song.xml")
+        inner = m.group(1)
+        head_m = re.search(r"<Attributes\b[^>]*/>", inner)
+        if not head_m:
+            raise ValueError("ChordTrack has no Attributes element")
+        # Drop every existing ChordEvent element (and the whitespace
+        # glued to it), keep all other children (UID, any extra
+        # Attributes) exactly where they are, then insert the new
+        # events right after the track Attributes.
+        stripped = re.sub(
+            r"\s*<ChordEvent\b[^>]*>.*?</ChordEvent>", "", inner,
+            flags=re.S)
+        cut = head_m.end()
+        new_inner = (stripped[:cut] + "".join(chunks)
+                     + stripped[cut:])
+        new_text = text[:m.start(1)] + new_inner + text[m.end(1):]
+        self.resave_with_replacements(
+            dest_path,
+            {"Song/song.xml": new_text.encode("utf-8")})
+        built.sort(key=lambda e: e["start_beats"])
+        return built
+
+    # -- chord analysis (T-201, A-series) --------------------------------
+
+    def harmonic_notes(self, exclude_drums: bool = True,
+                       exclude_attachments: bool = True):
+        """Merged (start, length, pitch) across all performances,
+        in seconds.
+
+        Drum tracks are skipped when exclude_drums is set: their
+        pitches are kit pieces, not harmony. Detection is by the
+        performance folder (= track) name: kit-piece names such as
+        "Kick", "5 Snare 1", "Hihat", "Tom-Low" count as drums, not
+        only folders literally named "drum"/"ドラム" (real songs
+        split the kit into per-piece tracks; missing them polluted
+        the key/chord estimates with e.g. the kick's pitch class).
+        Attachment performances (Scratch Pad material, not the main
+        timeline) are skipped when exclude_attachments is set.
+        .musicx note times are stored in beats (verified against
+        the DAW's own note readout in T-201's accuracy check), so
+        they are converted with the song's sec_per_beat. Parts are
+        assumed to start at 0 (true for the reference songs, whose
+        MusicParts carry no start offset).
+        """
+        spb = self.sec_per_beat() or 1.0
+        notes = []
+        for name in self.performance_names():
+            parts = name.split("/")
+            folder = parts[1] if len(parts) > 2 else ""
+            if exclude_drums and _is_drum_folder(folder):
+                continue
+            if exclude_attachments and _is_attachment_folder(folder):
+                continue
+            perf = parse_musicx(self.read(name))
+            notes.extend((n.start * spb, n.length * spb, n.pitch)
+                         for n in perf.notes)
+        notes.sort()
+        return notes
+
+    def chord_analysis(self, segment_beats: float = None,
+                       exclude_drums: bool = True,
+                       exclude_attachments: bool = True) -> dict:
+        """Key estimate + per-segment chord progression (A1/A2)."""
+        from . import chords as chord_mod
+
+        spb = self.sec_per_beat()
+        if spb is None:
+            raise ValueError("song has no TempoMap")
+        num, _den = self.time_signature() or (4, 4)
+        notes = self.harmonic_notes(exclude_drums=exclude_drums,
+                                    exclude_attachments=exclude_attachments)
+        key = chord_mod.estimate_key(notes)
+        segments = chord_mod.analyze_segments(
+            notes, spb, beats_per_bar=num, segment_beats=segment_beats)
+        return {"sec_per_beat": spb, "bpm": 60.0 / spb,
+                "time_signature": (num, _den), "key": key,
+                "segments": segments, "note_count": len(notes)}
+
+    def write_notes_copy(self, dest_path, performance_name, note_dicts):
+        """Append generated notes to one performance in a new copy.
+
+        ``note_dicts`` are {start, pitch, length, velocity} dicts in
+        seconds (the output shape of songfile.chords.guide_notes /
+        pattern_notes); they are converted to the .musicx beat
+        timebase before writing. Returns the apply_operations
+        results. Same overwrite protections as resave_copy.
+        """
+        spb = self.sec_per_beat() or 1.0
+        ops = []
+        for nd in note_dicts:
+            nd = dict(nd)
+            nd["start"] = nd["start"] / spb
+            nd["length"] = nd["length"] / spb
+            ops.append({"op": "add_note", **nd})
+        return self.edited_copy(dest_path, {performance_name: ops})
+
+    def transpose_copy(self, dest_path, semitones: int,
+                       performance_name: str = None) -> dict:
+        """Transpose all notes (or one performance's) in a new copy.
+
+        Raises before writing anything if any note would leave the
+        0..127 pitch range. Returns {performance: notes transposed}.
+        """
+        from . import chords as chord_mod
+
+        names = ([performance_name] if performance_name
+                 else self.performance_names())
+        edits = {}
+        counts = {}
+        for name in names:
+            perf = parse_musicx(self.read(name))
+            ops = []
+            for n in perf.notes:
+                new_pitch = chord_mod.transpose_pitch(n.pitch, semitones)
+                ops.append({"op": "update_note", "note_id": n.note_id,
+                            "pitch": new_pitch})
+            edits[name] = ops
+            counts[name] = len(ops)
+        self.edited_copy(dest_path, edits)
+        return counts
+
+    def chord_snap_copy(self, dest_path, performance_name,
+                        include_scale: bool = False) -> dict:
+        """Snap one performance's non-chord tones to the nearest chord
+        tone, in a new copy (A4 write side).
+
+        Only findings of kind "out" (outside chord AND key scale) are
+        snapped by default; scale passing tones are kept unless
+        include_scale is set. Returns {"snapped": [...], "count": n}.
+        """
+        from . import chords as chord_mod
+
+        analysis = self.chord_analysis()
+        spb = analysis["sec_per_beat"]
+        perf = parse_musicx(self.read(performance_name))
+        notes = [(n.start * spb, n.length * spb, n.pitch)
+                 for n in perf.notes]
+        findings = chord_mod.non_chord_tones(
+            notes, analysis["segments"], spb, analysis["key"])
+        id_by_key = {(n.start * spb, n.pitch): n.note_id
+                     for n in perf.notes}
+        ops = []
+        snapped = []
+        for f in findings:
+            if f["kind"] == "scale" and not include_scale:
+                continue
+            if f["nearest_chord_pitch"] is None:
+                continue
+            nid = id_by_key.get((f["start"], f["pitch"]))
+            if nid is None:
+                continue
+            ops.append({"op": "update_note", "note_id": nid,
+                        "pitch": f["nearest_chord_pitch"]})
+            snapped.append({**f, "note_id": nid,
+                            "new_pitch": f["nearest_chord_pitch"]})
+        if ops:
+            self.edited_copy(dest_path, {performance_name: ops})
+        return {"snapped": snapped, "count": len(ops)}
+
+    # ------------------------------------------------------ B series
+    # Note transforms (B1-B6, B9, B10) work on the raw beat timebase
+    # of one performance and always write a fresh copy. Performances
+    # in the legacy format (notes without noteId) cannot be edited
+    # surgically; those raise instead of writing a corrupt file.
+
+    def _perf_note_dicts(self, performance_name):
+        from . import xformat
+
+        doc = xformat.parse(self.read(performance_name))
+        legacy = 0
+        for e in doc.get("events", []):
+            if isinstance(e, dict) and {"start", "pitch", "length",
+                                        "velocity"}.issubset(e.keys()) \
+                    and "noteId" not in e:
+                legacy += 1
+        if legacy:
+            raise ValueError(
+                f"{performance_name}: {legacy} notes use the legacy "
+                "format without noteId; editing is not supported for "
+                "this performance")
+        perf = parse_musicx(self.read(performance_name))
+        return [{"start": n.start, "pitch": n.pitch,
+                 "length": n.length, "velocity": n.velocity}
+                for n in perf.notes]
+
+    def replace_perf_notes_copy(self, dest_path, performance_name,
+                                new_notes):
+        """Replace all notes of one performance (beats) in a copy."""
+        perf = parse_musicx(self.read(performance_name))
+        ops = []
+        if perf.notes:
+            ops.append({"op": "delete_notes",
+                        "note_ids": [n.note_id for n in perf.notes]})
+        for nd in new_notes:
+            ops.append({"op": "add_note", "start": nd["start"],
+                        "pitch": nd["pitch"], "length": nd["length"],
+                        "velocity": nd["velocity"]})
+        return self.edited_copy(dest_path, {performance_name: ops})
+
+    def _transform_perf_copy(self, dest_path, performance_name, fn):
+        notes = self._perf_note_dicts(performance_name)
+        new_notes = fn(notes)
+        self.replace_perf_notes_copy(dest_path, performance_name,
+                                     new_notes)
+        return {"performance": performance_name,
+                "notes_before": len(notes), "notes_after": len(new_notes)}
+
+    def quantize_copy(self, dest_path, performance_name, grid,
+                      strength=1.0, quantize_length=False,
+                      velocity_steps=None):
+        from . import midi_ops
+
+        return self._transform_perf_copy(
+            dest_path, performance_name,
+            lambda notes: midi_ops.quantize_notes(
+                notes, grid, strength=strength,
+                quantize_length=quantize_length,
+                velocity_steps=velocity_steps))
+
+    def humanize_copy(self, dest_path, performance_name, timing=0.0,
+                      velocity=0.0, length=0.0, seed=1):
+        from . import midi_ops
+
+        return self._transform_perf_copy(
+            dest_path, performance_name,
+            lambda notes: midi_ops.humanize_notes(
+                notes, timing=timing, velocity=velocity, length=length,
+                seed=seed))
+
+    def velocity_shape_copy(self, dest_path, performance_name, mode,
+                            **params):
+        from . import midi_ops
+
+        return self._transform_perf_copy(
+            dest_path, performance_name,
+            lambda notes: midi_ops.shape_velocity(notes, mode, **params))
+
+    def duplicate_range_copy(self, dest_path, performance_name, start,
+                             end, offsets):
+        from . import midi_ops
+
+        return self._transform_perf_copy(
+            dest_path, performance_name,
+            lambda notes: midi_ops.duplicate_range(notes, start, end,
+                                                   offsets))
+
+    def expand_loop_copy(self, dest_path, performance_name, loop_start,
+                         loop_end, times):
+        from . import midi_ops
+
+        return self._transform_perf_copy(
+            dest_path, performance_name,
+            lambda notes: midi_ops.expand_loop(notes, loop_start,
+                                               loop_end, times))
+
+    def transform_copy(self, dest_path, performance_name, mode, **params):
+        from . import midi_ops
+
+        return self._transform_perf_copy(
+            dest_path, performance_name,
+            lambda notes: midi_ops.transform_notes(notes, mode, **params))
+
+    def transfer_copy(self, dest_path, source_name, target_name, mode):
+        from . import midi_ops
+
+        source = self._perf_note_dicts(source_name)
+        target = self._perf_note_dicts(target_name)
+        new_target, paired = midi_ops.transfer_notes(source, target, mode)
+        self.replace_perf_notes_copy(dest_path, target_name, new_target)
+        return {"source": source_name, "target": target_name,
+                "mode": mode, "paired": paired}
+
+    def drum_remap_copy(self, dest_path, performance_name, mapping,
+                        drop_unmapped=False):
+        from . import midi_ops
+
+        mapping = {int(k): int(v) for k, v in mapping.items()}
+        result = {}
+
+        def fn(notes):
+            new_notes, changed = midi_ops.remap_pitches(
+                notes, mapping, drop_unmapped=drop_unmapped)
+            result["remapped"] = changed
+            return new_notes
+
+        out = self._transform_perf_copy(dest_path, performance_name, fn)
+        out.update(result)
+        return out
+
+    def ghost_notes_copy(self, dest_path, performance_name, pitch, grid,
+                         **kwargs):
+        from . import midi_ops
+
+        result = {}
+
+        def fn(notes):
+            new_notes, added = midi_ops.add_ghost_notes(
+                notes, pitch, grid, **kwargs)
+            result["added"] = added
+            return new_notes
+
+        out = self._transform_perf_copy(dest_path, performance_name, fn)
+        out.update(result)
+        return out
+
+    def hat_openness_copy(self, dest_path, performance_name, hat_pitch,
+                          open_pitch, grid, open_every=4):
+        from . import midi_ops
+
+        result = {}
+
+        def fn(notes):
+            new_notes, converted = midi_ops.adjust_hat_openness(
+                notes, hat_pitch, open_pitch, grid, open_every=open_every)
+            result["converted"] = converted
+            return new_notes
+
+        out = self._transform_perf_copy(dest_path, performance_name, fn)
+        out.update(result)
+        return out
+
+    def envelopes(self, performance_name) -> list:
+        """All envelopes of one performance (B8 read side).
+
+        Returns [{identity, title, points: [{start, value}]}] for
+        every envelope, whatever its identity (CC, VST parameters,
+        or anything else the DAW stored).
+        """
+        from . import xformat
+
+        doc = xformat.parse(self.read(performance_name))
+        out = []
+        for env in doc.get("envelopes", []) or []:
+            if not isinstance(env, dict):
+                continue
+            points = [{"start": e.get("start"), "value": e.get("value")}
+                      for e in env.get("events", [])
+                      if isinstance(e, dict) and "value" in e]
+            out.append({"identity": env.get("identity"),
+                        "title": env.get("title", ""), "points": points})
+        return out
+
+    def cc_curve_copy(self, dest_path, performance_name, cc, title,
+                      from_value, to_value, start, end, steps=8,
+                      curve="linear"):
+        """Write a generated CC fade into a copy (B7)."""
+        from . import editing
+
+        points = editing.curve_points(from_value, to_value, start, end,
+                                      steps=steps, curve=curve)
+        ops = [{"op": "set_controller", "cc": cc, "title": title,
+                "points": [{"value": p.value, "start": p.start}
+                           for p in points]}]
+        self.edited_copy(dest_path, {performance_name: ops})
+        return {"performance": performance_name, "cc": cc,
+                "points": len(points)}
+
+    def set_envelope_copy(self, dest_path, performance_name, identity,
+                          title, points):
+        """Write an envelope by identity into a copy (B8 write side).
+
+        ``points`` is a list of {value, start} dicts (start=None for
+        the initial point).
+        """
+        ops = [{"op": "set_envelope", "identity": identity,
+                "title": title,
+                "points": [{"value": p["value"], "start": p.get("start")}
+                           for p in points]}]
+        self.edited_copy(dest_path, {performance_name: ops})
+        return {"performance": performance_name, "identity": identity,
+                "points": len(points)}
+
+    # ------------------------------------------------------------ B11
+
+    def export_smf(self, out_path, performance_names=None):
+        """Export performances as a Standard MIDI File (B11 out).
+
+        One track per performance; Control/N envelopes become CC
+        events (value = round(v * 127)). Notes use the beat
+        timebase; the file's tempo is the song's first tempo.
+        """
+        from . import smf as smf_mod
+
+        names = performance_names or self.performance_names()
+        tracks = []
+        for name in names:
+            notes = self._perf_note_dicts(name)
+            controllers = []
+            for env in self.envelopes(name):
+                identity = env["identity"] or ""
+                if identity.startswith("Control/"):
+                    try:
+                        cc = int(identity.split("/", 1)[1])
+                    except ValueError:
+                        continue
+                    for p in env["points"]:
+                        if p["start"] is not None:
+                            controllers.append({
+                                "start": p["start"], "cc": cc,
+                                "value": max(0, min(127, round(
+                                    p["value"] * 127)))})
+            short = name.split("/")[-2] if "/" in name else name
+            tracks.append({"name": short, "notes": notes,
+                           "controllers": controllers})
+        data = smf_mod.write_smf(tracks, bpm=self.bpm())
+        with open(out_path, "wb") as f:
+            f.write(data)
+        return {"path": out_path, "tracks": len(tracks),
+                "notes": sum(len(t["notes"]) for t in tracks)}
+
+    def import_smf_copy(self, dest_path, smf_path, track_map,
+                        mode="replace"):
+        """Import a Standard MIDI File into performances (B11 in).
+
+        ``track_map`` maps an SMF track index (int) or track name to
+        a performance name. Notes replace the target performance's
+        notes (mode="replace") or are appended (mode="merge"). CC
+        events become Control/N envelopes. Returns per-track info.
+        """
+        from . import smf as smf_mod
+
+        with open(smf_path, "rb") as f:
+            parsed = smf_mod.read_smf(f.read())
+        edits = {}
+        info = []
+        for idx, track in enumerate(parsed["tracks"]):
+            target = track_map.get(idx, track_map.get(track["name"]))
+            if target is None:
+                continue
+            ops = []
+            if mode == "replace":
+                perf = parse_musicx(self.read(target))
+                if perf.notes:
+                    ops.append({"op": "delete_notes",
+                                "note_ids": [n.note_id
+                                              for n in perf.notes]})
+            elif mode != "merge":
+                raise ValueError(f"unknown import mode: {mode!r}")
+            for nd in track["notes"]:
+                ops.append({"op": "add_note", **nd})
+            by_cc = {}
+            for c in track["controllers"]:
+                by_cc.setdefault(c["cc"], []).append(c)
+            for cc, events in by_cc.items():
+                points = [{"value": e["value"] / 127.0,
+                           "start": e["start"]} for e in events]
+                ops.append({"op": "set_controller", "cc": cc,
+                            "title": "", "points": points})
+            edits[target] = ops
+            info.append({"track": track["name"], "index": idx,
+                         "performance": target,
+                         "notes": len(track["notes"]),
+                         "controllers": len(by_cc)})
+        self.edited_copy(dest_path, edits)
+        return {"imported": info, "bpm": parsed["bpm"]}
+
+    # ------------------------------------------------------------ B12
+
+    def paste_progression_copy(self, dest_path, performance_name,
+                               chord_names, beats_per_chord=4.0,
+                               style="block", velocity=0.8,
+                               start_beat=0.0, mode="append"):
+        """Paste a chord progression as notes into a copy (B12).
+
+        ``chord_names`` is a list like ["Dm7", "G7", "Cmaj7"] (names
+        are decoded with the A5 chord-name machinery). style="block"
+        writes root-position chord tones for the whole chord
+        duration; style="root" writes the root only. Notes are
+        appended (mode="append") or replace the performance
+        (mode="replace"). Returns the written note count.
+        """
+        from . import chords as chord_mod
+
+        notes = []
+        for i, name in enumerate(chord_names):
+            decoded = chord_mod.parse_chord_name(name)
+            if decoded is None:
+                raise ValueError(f"cannot parse chord name: {name!r}")
+            root_pc, _quality, intervals = decoded
+            start = start_beat + i * beats_per_chord
+            if style == "root":
+                pitches = [36 + root_pc]
+            elif style == "block":
+                base = 48 + root_pc
+                pitches = [base + iv for iv in intervals]
+            else:
+                raise ValueError(f"unknown paste style: {style!r}")
+            for pitch in pitches:
+                notes.append({"start": start, "pitch": pitch,
+                              "length": beats_per_chord,
+                              "velocity": velocity})
+        if mode == "replace":
+            self.replace_perf_notes_copy(dest_path, performance_name,
+                                         notes)
+        elif mode == "append":
+            ops = [{"op": "add_note", **nd} for nd in notes]
+            self.edited_copy(dest_path, {performance_name: ops})
+        else:
+            raise ValueError(f"unknown paste mode: {mode!r}")
+        return {"performance": performance_name,
+                "chords": len(chord_names), "notes": len(notes)}
 
 
 def verify_same_content(path_a, path_b) -> bool:

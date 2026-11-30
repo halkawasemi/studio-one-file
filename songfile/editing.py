@@ -151,6 +151,81 @@ def apply_operations(doc, operations) -> list:
         elif kind == "remove_controller":
             results.append({"op": kind, "cc": op["cc"],
                             "removed": remove_controller(doc, op["cc"])})
+        elif kind == "set_envelope":
+            points = [EnvelopePoint(value=p["value"], start=p.get("start"))
+                      for p in op["points"]]
+            set_envelope(doc, op["identity"], op.get("title", ""), points)
+            results.append({"op": kind, "identity": op["identity"]})
+        elif kind == "remove_envelope":
+            results.append({"op": kind, "identity": op["identity"],
+                            "removed": remove_envelope(doc, op["identity"])})
         else:
             raise ValueError(f"unknown operation: {kind!r}")
     return results
+
+
+
+# ------------------------------------------------------- B7/B8 layer
+
+def list_envelopes(doc) -> list:
+    """All envelopes of the document, as raw dicts (any identity)."""
+    return [e for e in doc.get("envelopes", []) if isinstance(e, dict)]
+
+
+def set_envelope(doc, identity: str, title: str, points) -> dict:
+    """Set (or replace) the envelope with the given identity string.
+
+    Generalises set_controller beyond "Control/<cc>": VST parameter
+    envelopes and any other identity the DAW writes keep the same
+    {identity, title, events} shape. ``points`` is a list of
+    EnvelopePoint (start=None makes the initial point).
+    """
+    events = []
+    for p in points:
+        if p.start is None:
+            events.append({"value": p.value})
+        else:
+            events.append({"start": p.start, "value": p.value})
+    env = {"identity": identity, "title": title, "events": events}
+    envelopes = doc.setdefault("envelopes", [])
+    for i, existing in enumerate(envelopes):
+        if isinstance(existing, dict) and existing.get("identity") == identity:
+            envelopes[i] = env
+            return env
+    envelopes.append(env)
+    return env
+
+
+def remove_envelope(doc, identity: str) -> bool:
+    """Remove the envelope with the given identity. True if removed."""
+    envelopes = doc.get("envelopes", [])
+    kept = [e for e in envelopes
+            if not (isinstance(e, dict) and e.get("identity") == identity)]
+    doc["envelopes"] = kept
+    return len(kept) != len(envelopes)
+
+
+def curve_points(from_value, to_value, start, end, steps=8,
+                 curve="linear"):
+    """Generate EnvelopePoint list for a fade between two values (B7).
+
+    ``curve`` is "linear", "exp" (slow start) or "log" (fast start).
+    The first point sits at ``start``; ``steps`` segments are used.
+    """
+    if steps < 1:
+        raise ValueError("steps must be >= 1")
+    if end <= start:
+        raise ValueError("end must be after start")
+    points = []
+    for i in range(steps + 1):
+        f = i / steps
+        if curve == "exp":
+            f = f * f
+        elif curve == "log":
+            f = f ** 0.5
+        elif curve != "linear":
+            raise ValueError(f"unknown curve: {curve!r}")
+        points.append(EnvelopePoint(
+            value=from_value + (to_value - from_value) * f,
+            start=start + (end - start) * (i / steps)))
+    return points

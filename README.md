@@ -38,6 +38,25 @@ language. Things that work today:
   parameters can't be read (the whole state moves).
 - **Fine-tune readable presets** — "Set EZdrummer's master volume to
   0.5 in this song." (Driver-based: Toontrack products today.)
+- **Analyse the harmony** — "What key is this song in, and what's the
+  chord progression?" The server estimates the key and per-bar chords
+  from the notes, flags notes that fall outside the chords, writes
+  the progression to the DAW's own chord track, generates guide /
+  bass / arpeggio parts from it, and can transpose or suggest chord
+  substitutions.
+- **Work on the MIDI itself** — "Quantize the bass to 16ths at 80%
+  strength." "Humanize the drums a little (seed 7, so I can redo
+  it)." "Make the guitar crescendo across the part." "Repeat this
+  4-bar loop three more times." "Give the lead the rhythm of the
+  piano part." Retrograde, inversion, octave shifts and range
+  folding are in the same toolbox, as are drum pitch remapping,
+  ghost notes and open-hat placement.
+- **Move MIDI between songs and DAWs** — "Export the string parts as
+  a MIDI file." "Import this .mid into the guide track." "Paste
+  Dm7 – G7 – Cmaj7 – Am7 as block chords." CC curves can be
+  generated as linear / exponential fades, and any automation
+  envelope the DAW stores (CC, plug-in parameters, …) can be read
+  and written by name.
 - **Check a render against a reference** — "Compare this mixdown with
   the reference WAV and tell me if anything measurably changed."
   (`listen_compare.py`, runs locally with ffmpeg.)
@@ -129,6 +148,29 @@ with `listen_compare.py`) to confirm it behaves as expected.
 | `song_preset_params` | Read parameters of a preset (driver-based, see below) |
 | `song_set_preset_param` | Write a preset parameter into a new copy |
 | `song_transplant_preset` | Copy a whole preset state from another song or a `.vstpreset` file |
+| `song_chords` | Analyse key and per-bar chord progression from the notes |
+| `song_chord_check` | List notes that fall outside the chord / key scale |
+| `song_chord_track` | Read the DAW chord track |
+| `song_write_chord_track` | Write the analysed progression to the chord track |
+| `song_chord_guide` | Generate guide / bass / arpeggio / strum notes from the progression |
+| `song_transpose` | Transpose notes by semitones |
+| `song_chord_snap` | Snap non-chord tones to the nearest chord tone |
+| `song_quantize` | Quantize starts (optionally lengths / velocities), with strength |
+| `song_humanize` | Seeded random timing / velocity / length offsets |
+| `song_velocity_shape` | Velocity scale / compress / ramp / curve |
+| `song_duplicate_range` | Copy the notes in a beat range to new offsets |
+| `song_expand_loop` | Repeat a loop region back to back |
+| `song_transfer_notes` | Transfer rhythm or pitch between two tracks |
+| `song_transform_notes` | Retrograde / inversion / octave shift / range fold |
+| `song_drum_remap` | Remap drum pitches through a {from: to} map |
+| `song_ghost_notes` | Add quiet ghost notes on a grid |
+| `song_hat_openness` | Turn every Nth closed hat into an open hat |
+| `song_cc_curve` | Generate a CC fade (linear / exp / log) |
+| `song_envelopes` | List all automation envelopes of a track, any kind |
+| `song_set_envelope` | Write an envelope by its identity string |
+| `song_export_midi` | Export tracks to a Standard MIDI File |
+| `song_import_midi` | Import a Standard MIDI File into tracks |
+| `song_paste_progression` | Paste chord names (e.g. "Dm7 G7 Cmaj7") as notes |
 
 ### Preset parameter drivers
 

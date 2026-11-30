@@ -52,7 +52,7 @@ class MusicPerformance:
     other_events: list = field(default_factory=list)
 
 
-_NOTE_KEYS = {"start", "pitch", "noteId", "length", "velocity"}
+_NOTE_KEYS = {"start", "pitch", "length", "velocity"}
 
 
 def parse_musicx(data: bytes) -> MusicPerformance:
@@ -63,10 +63,16 @@ def parse_musicx(data: bytes) -> MusicPerformance:
     others = []
     for event in doc["events"]:
         if isinstance(event, dict) and _NOTE_KEYS.issubset(event.keys()):
+            # Older songs (e.g. saved by Studio One 4) have no noteId;
+            # number those notes sequentially in file order instead of
+            # dropping them into other_events.
+            note_id = event.get("noteId")
+            if note_id is None:
+                note_id = len(notes) + 1
             notes.append(Note(
                 start=event["start"],
                 pitch=event["pitch"],
-                note_id=event["noteId"],
+                note_id=note_id,
                 length=event["length"],
                 velocity=event["velocity"],
             ))

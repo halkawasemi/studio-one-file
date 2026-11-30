@@ -131,6 +131,282 @@ def song_transplant_preset(source: str, dest: str, entry: str,
                                        donor_entry, donor_file, force)
 
 
+@mcp.tool()
+def song_chords(path: str, segment_beats: float = None) -> dict:
+    """Analyse a song's chord progression and key (drums excluded).
+
+    Returns the estimated key, one chord per segment (one bar by
+    default; segment_beats=2 gives half bars in 4/4), and
+    substitution/borrowing suggestions (data only).
+    """
+    return mcp_tools.analyze_chords(path, segment_beats)
+
+
+@mcp.tool()
+def song_chord_check(path: str, performance=None) -> dict:
+    """Find notes that fall outside the analysed chord of their bar.
+
+    kind "scale" = in the key's scale (usually a passing tone);
+    kind "out" = outside chord and scale. With ``performance``, only
+    that performance is checked.
+    """
+    return mcp_tools.check_chords(path, performance)
+
+
+@mcp.tool()
+def song_chord_track(path: str) -> dict:
+    """Read the song's ChordTrack, decoded: each chord event with
+    its position (beats and seconds) and spelled chord name."""
+    return mcp_tools.chord_track_info(path)
+
+
+@mcp.tool()
+def song_write_chord_track(source: str, dest: str) -> dict:
+    """Analyse the song's progression and write it into the
+    ChordTrack of a NEW .song (A5).
+
+    Consecutive identical chords merge into one event; roots are
+    spelled to match the song's key signature. The source is never
+    modified; dest must not exist. Only Song/song.xml changes; the
+    result includes a CRC verification.
+    """
+    return mcp_tools.write_chord_track(source, dest)
+
+
+@mcp.tool()
+def song_chord_guide(source: str, dest: str, performance,
+                     style: str = "guide", base_octave: int = None,
+                     substitution: int = None) -> dict:
+    """Generate notes from the analysed progression into a performance
+    and save as a NEW .song.
+
+    The target performance should be an empty guide track prepared in
+    the DAW. style: "guide" (block chords), "bass", "arpeggio",
+    "strum". ``substitution`` applies one suggestion from song_chords
+    before generating. The source is never modified; dest must not
+    exist. The result includes a CRC verification.
+    """
+    return mcp_tools.write_chord_guide(source, dest, performance, style,
+                                       base_octave, substitution)
+
+
+@mcp.tool()
+def song_transpose(source: str, dest: str, semitones: int,
+                   performance=None) -> dict:
+    """Transpose notes by semitones and save as a NEW .song.
+
+    Without ``performance``, every performance is transposed (drums
+    included). Fails before writing if any note would leave the
+    0..127 range. The source is never modified; dest must not exist.
+    """
+    return mcp_tools.transpose_song(source, dest, semitones, performance)
+
+
+@mcp.tool()
+def song_chord_snap(source: str, dest: str, performance,
+                    include_scale: bool = False) -> dict:
+    """Snap one performance's non-chord tones to the nearest chord
+    tone and save as a NEW .song.
+
+    By default only "out" tones (outside chord and key scale) are
+    snapped; set include_scale to also move scale passing tones. The
+    source is never modified; dest must not exist.
+    """
+    return mcp_tools.snap_chords(source, dest, performance, include_scale)
+
+
+@mcp.tool()
+def song_quantize(source: str, dest: str, performance, grid: float,
+                  strength: float = 1.0, quantize_length: bool = False,
+                  velocity_steps: int = None) -> dict:
+    """Quantize one performance's notes and save as a NEW .song (B1).
+
+    ``grid`` is in beats (0.25 = 16th notes). strength 1.0 snaps
+    fully, lower values move partway. Optionally quantize lengths to
+    the grid and velocities to 1/velocity_steps steps. The source is
+    never modified; dest must not exist.
+    """
+    return mcp_tools.quantize_song(source, dest, performance, grid,
+                                   strength, quantize_length,
+                                   velocity_steps)
+
+
+@mcp.tool()
+def song_humanize(source: str, dest: str, performance,
+                  timing: float = 0.0, velocity: float = 0.0,
+                  length: float = 0.0, seed: int = 1) -> dict:
+    """Humanize one performance in a NEW .song (B2).
+
+    Amounts are maximum deviations (timing/length in beats, velocity
+    in 0..1). The seed makes the result reproducible.
+    """
+    return mcp_tools.humanize_song(source, dest, performance, timing,
+                                   velocity, length, seed)
+
+
+@mcp.tool()
+def song_velocity_shape(source: str, dest: str, performance, mode: str,
+                        params: dict = None) -> dict:
+    """Reshape velocities in a NEW .song (B3).
+
+    Modes: "scale" {factor, offset}, "compress" {ratio, pivot},
+    "ramp" {from_value, to_value} (crescendo/decrescendo across the
+    part), "curve" {gamma}.
+    """
+    return mcp_tools.shape_velocity_song(source, dest, performance,
+                                         mode, params)
+
+
+@mcp.tool()
+def song_duplicate_range(source: str, dest: str, performance,
+                         start: float, end: float, offsets: list) -> dict:
+    """Copy notes inside [start, end) beats to each offset (B4)."""
+    return mcp_tools.duplicate_range_song(source, dest, performance,
+                                          start, end, offsets)
+
+
+@mcp.tool()
+def song_expand_loop(source: str, dest: str, performance,
+                     loop_start: float, loop_end: float,
+                     times: int) -> dict:
+    """Repeat a loop region back to back ``times`` more times (B4)."""
+    return mcp_tools.expand_loop_song(source, dest, performance,
+                                      loop_start, loop_end, times)
+
+
+@mcp.tool()
+def song_transfer_notes(source: str, dest: str, source_performance,
+                        target_performance, mode: str) -> dict:
+    """Transfer "rhythm" or "pitch" between two performances (B5).
+
+    Rhythm keeps the target's pitches and its first note's position;
+    the source's relative timing/length pattern is applied in order.
+    """
+    return mcp_tools.transfer_notes_song(source, dest, source_performance,
+                                         target_performance, mode)
+
+
+@mcp.tool()
+def song_transform_notes(source: str, dest: str, performance, mode: str,
+                         params: dict = None) -> dict:
+    """Geometric note transforms in a NEW .song (B6).
+
+    Modes: "retrograde" {start, end}, "inversion" {axis},
+    "octave" {octaves}, "range" {low, high} (octave-fold into range).
+    """
+    return mcp_tools.transform_notes_song(source, dest, performance,
+                                          mode, params)
+
+
+@mcp.tool()
+def song_drum_remap(source: str, dest: str, performance,
+                    mapping: dict = None, map_name: str = None,
+                    drop_unmapped: bool = False) -> dict:
+    """Remap drum pitches through a {from: to} map in a NEW .song (B9).
+
+    Vendor maps are not bundled (their source is the vendor manual);
+    pass any mapping inline. map_name "gm" is the identity reference.
+    """
+    return mcp_tools.drum_remap_song(source, dest, performance, mapping,
+                                     map_name, drop_unmapped)
+
+
+@mcp.tool()
+def song_ghost_notes(source: str, dest: str, performance, pitch: int,
+                     grid: float, velocity: float = 0.25, seed: int = 1,
+                     density: float = 1.0) -> dict:
+    """Add quiet ghost notes of one pitch on a beat grid (B10)."""
+    return mcp_tools.ghost_notes_song(source, dest, performance, pitch,
+                                      grid, velocity, seed, density)
+
+
+@mcp.tool()
+def song_hat_openness(source: str, dest: str, performance,
+                      hat_pitch: int = 42, open_pitch: int = 46,
+                      grid: float = 0.5, open_every: int = 4) -> dict:
+    """Turn every Nth closed-hat note into a longer open hat (B10)."""
+    return mcp_tools.hat_openness_song(source, dest, performance,
+                                       hat_pitch, open_pitch, grid,
+                                       open_every)
+
+
+@mcp.tool()
+def song_cc_curve(source: str, dest: str, performance, cc: int,
+                  from_value: float, to_value: float, start: float,
+                  end: float, steps: int = 8, curve: str = "linear",
+                  title: str = None) -> dict:
+    """Write a generated CC fade curve in a NEW .song (B7).
+
+    Values are 0..1, times in beats. curve: "linear", "exp", "log".
+    Replaces any existing envelope for that CC in the performance.
+    """
+    return mcp_tools.cc_curve_song(source, dest, performance, cc,
+                                   from_value, to_value, start, end,
+                                   steps, curve, title)
+
+
+@mcp.tool()
+def song_envelopes(path: str, performance) -> dict:
+    """List every envelope of a performance, any identity (B8).
+
+    Includes CC envelopes, VST parameter envelopes and anything else
+    the DAW stored, with all points.
+    """
+    return mcp_tools.get_envelopes(path, performance)
+
+
+@mcp.tool()
+def song_set_envelope(source: str, dest: str, performance, identity: str,
+                      title: str, points: list) -> dict:
+    """Set an envelope by identity in a NEW .song (B8).
+
+    points: [{"value": 0..1, "start": beats or null}]. Works for any
+    identity string ("Control/<cc>", "{uid}/vst-p<n>", ...).
+    """
+    return mcp_tools.set_envelope_song(source, dest, performance,
+                                       identity, title, points)
+
+
+@mcp.tool()
+def song_export_midi(path: str, out_path: str,
+                     performances: list = None) -> dict:
+    """Export performances to a Standard MIDI File (B11).
+
+    One track per performance; Control/N envelopes become CC events.
+    Without ``performances``, all performances are exported.
+    """
+    return mcp_tools.export_midi(path, out_path, performances)
+
+
+@mcp.tool()
+def song_import_midi(source: str, dest: str, midi_path: str,
+                     track_map: dict, mode: str = "replace") -> dict:
+    """Import a Standard MIDI File into performances (B11).
+
+    track_map: {"0": performance, ...} by track index or track name.
+    mode "replace" clears the target performance first, "merge"
+    appends. CC events become Control/N envelopes.
+    """
+    return mcp_tools.import_midi(source, dest, midi_path, track_map, mode)
+
+
+@mcp.tool()
+def song_paste_progression(source: str, dest: str, performance,
+                           chords: list, beats_per_chord: float = 4.0,
+                           style: str = "block", velocity: float = 0.8,
+                           start_beat: float = 0.0,
+                           mode: str = "append") -> dict:
+    """Paste chord names as notes into a NEW .song (B12).
+
+    chords like ["Dm7", "G7", "Cmaj7", "Am7"]. style "block" writes
+    root-position chord tones, "root" the root only. Prepare an
+    empty guide performance in the DAW as the target.
+    """
+    return mcp_tools.paste_progression_song(
+        source, dest, performance, chords, beats_per_chord, style,
+        velocity, start_beat, mode)
+
+
 def main():
     mcp.run()
 
