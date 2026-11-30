@@ -328,6 +328,118 @@ class SongFile:
                 "bipolar": bool(doc.get("bipolar")),
                 "points": points}
 
+    def health_report(self, include_harmony=False):
+        """Per-song diagnostics (G2): ranges, counts and flags.
+
+        Flags are observations, not judgements: an empty performance,
+        notes outside the piano range, same-pitch overlaps, extreme
+        channel gains, and (best effort, matched by channel label)
+        muted channels whose track still carries notes.
+        """
+        from . import mixer as _mixer
+
+        flags = []
+
+        def flag(level, kind, detail):
+            flags.append({"level": level, "kind": kind,
+                          "detail": detail})
+
+        perf_rows = []
+        noted_labels = set()
+        for t in self.tracks():
+            if t.parts:
+                noted_labels.add(t.name)
+        total_notes = 0
+        for entry, perf in self.performances().items():
+            notes = perf.notes
+            total_notes += len(notes)
+            label = entry.split("/")[1] if "/" in entry else entry
+            row = {"performance": label, "notes": len(notes)}
+            if not notes:
+                flag("info", "empty_performance",
+                     "%s has no notes" % label)
+            else:
+                pitches = [n.pitch for n in notes]
+                row["pitch_min"] = min(pitches)
+                row["pitch_max"] = max(pitches)
+                row["velocity_max"] = max(n.velocity for n in notes)
+                row["end_beat"] = max(n.start + n.length for n in notes)
+                extreme = [n for n in notes
+                           if n.pitch < 21 or n.pitch > 108]
+                if extreme:
+                    flag("warn", "pitch_out_of_range",
+                         "%s: %d notes outside A0-C8 (min %d, max %d)"
+                         % (label, len(extreme), min(pitches),
+                            max(pitches)))
+                by_pitch = {}
+                for n in notes:
+                    by_pitch.setdefault(n.pitch, []).append(n)
+                overlaps = 0
+                for pitch, group in by_pitch.items():
+                    group.sort(key=lambda n: n.start)
+                    for a, b in zip(group, group[1:]):
+                        if b.start < a.start + a.length - 1e-9:
+                            overlaps += 1
+                row["overlaps"] = overlaps
+                if overlaps:
+                    flag("info", "note_overlaps",
+                         "%s: %d same-pitch overlaps" % (label, overlaps))
+            perf_rows.append(row)
+
+        channel_rows = []
+        try:
+            channels = self.channels()
+        except Exception:
+            channels = []
+        for ch in channels:
+            gain_db = _mixer.db_from_gain(ch.gain)
+            if gain_db is None:  # gain 0.0 is silence, not a number
+                gain_db = -120.0
+            channel_rows.append({
+                "label": ch.label, "kind": ch.kind,
+                "gain_db": round(gain_db, 2),
+                "pan": (None if ch.pan is None
+                        else _mixer.pan_from_stored(ch.pan)),
+                "muted": ch.muted, "solo": ch.solo})
+            if gain_db > 6.0 or gain_db < -40.0:
+                flag("info", "extreme_gain",
+                     "%s gain is %+.1f dB" % (ch.label, gain_db))
+            if ch.muted and ch.label in noted_labels:
+                flag("warn", "muted_with_notes",
+                     "%s is muted in the mixer but its track has parts"
+                     % ch.label)
+
+        report = {
+            "path": self.path,
+            "total_notes": total_notes,
+            "performances": perf_rows,
+            "channels": channel_rows,
+            "flags": flags,
+        }
+        if include_harmony:
+            from . import chords as chord_mod
+
+            analysis = self.chord_analysis()
+            notes = self.harmonic_notes()
+            findings = chord_mod.non_chord_tones(
+                notes, analysis["segments"], analysis["sec_per_beat"],
+                analysis["key"])
+            out_count = sum(1 for f in findings if f["kind"] == "out")
+            report["harmony"] = {
+                "key": analysis["key"].name,
+                "bpm": analysis["bpm"],
+                "note_count": analysis["note_count"],
+                "non_chord_tones": len(findings),
+                "out_of_key": out_count,
+            }
+            if analysis["note_count"]:
+                ratio = len(findings) / analysis["note_count"]
+                if ratio > 0.25:
+                    flag("info", "many_non_chord_tones",
+                         "%.0f%% of notes fall outside the estimated "
+                         "chords" % (100.0 * ratio))
+        return report
+
     def set_automation_copy(self, dest_path, track_name, param, points):
         """Write a new .song with one track's automation replaced.
 

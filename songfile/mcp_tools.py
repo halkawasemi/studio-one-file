@@ -874,3 +874,80 @@ def copy_channel(from_source: str, to_source: str, to_dest: str,
     with SongFile(to_source) as song:
         results = song.mixer_copy(to_dest, [setting])
     return {"from": source_settings, "results": results}
+
+
+# -- analysis / reports (G series) ---------------------------------------
+
+
+def catalog(folder: str, recursive: bool = True) -> dict:
+    """Inventory every .song under a folder (G1): tracks, per-part
+    note counts, channels, chord-track presence, opening tempo.
+    Unparseable files are reported with their error, never fatal."""
+    from . import catalog as catalog_mod
+
+    return catalog_mod.scan_folder(folder, recursive=recursive)
+
+
+def health(path: str, include_harmony: bool = False) -> dict:
+    """Per-song health report (G2): pitch / velocity ranges, note
+    counts, same-pitch overlaps, extreme channel gains, muted
+    channels whose track still has parts, empty performances.
+    With include_harmony, the A-series key / chord estimate and the
+    non-chord-tone count are added."""
+    with SongFile(path) as song:
+        return song.health_report(include_harmony=include_harmony)
+
+
+def _load_listen_compare():
+    """Import listen_compare.py, which ships next to the server root.
+
+    Returns the module, or None when it cannot be found. numpy is
+    required by the module itself; a missing numpy surfaces as a
+    clear error from render_check, never as a DIFFERENT verdict.
+    """
+    import importlib.util
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(os.path.dirname(here), "listen_compare.py"),
+        os.path.join(os.getcwd(), "listen_compare.py"),
+    ]
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            spec = importlib.util.spec_from_file_location(
+                "listen_compare", candidate)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    return None
+
+
+def render_check(reference_path: str, candidate_path: str) -> dict:
+    """Objective comparison of two WAV renders (G3): integrated
+    loudness, true peak, per-block RMS / band balance / stereo
+    correlation differences against fixed thresholds. The same
+    measurement core as the standalone listen_compare.py; audio is
+    measured locally and never leaves the machine."""
+    module = _load_listen_compare()
+    if module is None:
+        raise RuntimeError(
+            "listen_compare.py not found next to the server; "
+            "render checking is unavailable")
+    if getattr(module, "np", None) is None:
+        raise RuntimeError(
+            "numpy is required for render checking but is not "
+            "installed for this Python")
+    ffmpeg = module.find_ffmpeg()
+    ref = module.measure(ffmpeg, reference_path)
+    cand = module.measure(ffmpeg, candidate_path)
+    diffs, failures = module.compare(ref, cand)
+
+    def summary(m):
+        return {"duration": m["duration"], "rate": m["rate"],
+                "channels": m["channels"],
+                "lufs": m["lufs"], "true_peak_db": m["true_peak_db"],
+                "sample_peak_db": m["sample_peak_db"]}
+
+    return {"verdict": "MATCH" if not failures else "DIFFERENT",
+            "failures": failures, "diffs": diffs,
+            "reference": summary(ref), "candidate": summary(cand)}

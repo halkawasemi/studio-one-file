@@ -499,6 +499,43 @@ def song_copy_channel(from_source: str, to_source: str, to_dest: str,
                                   channel, target)
 
 
+@mcp.tool()
+def song_catalog(folder: str, recursive: bool = True) -> dict:
+    """Inventory every .song under a folder (G1).
+
+    For each file: tracks, per-part note counts, channel count,
+    chord-track presence and the opening tempo. Files that fail to
+    parse are listed with their error instead of aborting the scan.
+    Read-only.
+    """
+    return mcp_tools.catalog(folder, recursive)
+
+
+@mcp.tool()
+def song_health(path: str, include_harmony: bool = False) -> dict:
+    """Health report for one song (G2).
+
+    Pitch / velocity ranges, note counts, same-pitch overlaps,
+    extreme channel gains, muted channels whose track still has
+    parts, and empty performances, as a flag list plus the raw rows.
+    include_harmony adds the key / chord estimate and the
+    non-chord-tone count. Read-only.
+    """
+    return mcp_tools.health(path, include_harmony)
+
+
+@mcp.tool()
+def song_render_check(reference_path: str, candidate_path: str) -> dict:
+    """Compare two WAV renders objectively (G3).
+
+    Integrated loudness, true peak, and per-block RMS / band balance
+    / stereo correlation differences against fixed thresholds;
+    verdict MATCH or DIFFERENT with the failing measurements named.
+    The same core as listen_compare.py; measured locally. Read-only.
+    """
+    return mcp_tools.render_check(reference_path, candidate_path)
+
+
 def main():
     mcp.run()
 

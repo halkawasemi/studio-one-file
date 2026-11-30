@@ -65,6 +65,12 @@ language. Things that work today:
   restored later, and one channel's settings can be copied into
   another song. Mixer settings now include mute and solo alongside
   gain and pan.
+- **Take stock, and check a song's health** — "Catalogue every song
+  in this folder." "Give this song a health check." The catalog
+  lists tracks, note counts, channels and tempo for a whole library
+  in one pass; the health report flags empty parts, out-of-range
+  notes, overlapping notes, extreme fader settings and muted
+  channels that still carry parts.
 - **Check a render against a reference** — "Compare this mixdown with
   the reference WAV and tell me if anything measurably changed."
   (`listen_compare.py`, runs locally with ffmpeg.)
@@ -188,6 +194,9 @@ with `listen_compare.py`) to confirm it behaves as expected.
 | `song_mixer_snapshot` | Capture all channels' gain / pan / mute / solo |
 | `song_mixer_restore` | Re-apply a mixer snapshot to a copy |
 | `song_copy_channel` | Copy one channel's settings to another song |
+| `song_catalog` | Inventory every .song in a folder (tracks, notes, tempo) |
+| `song_health` | Health report: ranges, overlaps, extreme settings, flags |
+| `song_render_check` | Compare two WAV renders objectively (MATCH / DIFFERENT) |
 
 ### Preset parameter drivers
 
