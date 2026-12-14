@@ -10,7 +10,7 @@ verification report re-read from the written file.
 """
 from mcp.server.fastmcp import FastMCP
 
-from . import mcp_tools
+from . import mcp_tools, recipe
 
 mcp = FastMCP("studio-one-file")
 
@@ -534,6 +534,29 @@ def song_render_check(reference_path: str, candidate_path: str) -> dict:
     The same core as listen_compare.py; measured locally. Read-only.
     """
     return mcp_tools.render_check(reference_path, candidate_path)
+
+
+@mcp.tool()
+def song_recipe_extract(path: str, out_dir: str) -> dict:
+    """Export tempo, mixer, synth presets, fader automation and chords.
+
+    Writes recipe.json and a presets directory to out_dir. Returns the
+    manifest. Volume is in dB, pan is 0 (left) to 1 (right), and time is
+    in beats. The recipe contains no note data.
+    """
+    return recipe.extract_recipe(path, out_dir)
+
+
+@mcp.tool()
+def song_recipe_apply(source: str, recipe_dir: str, dest: str,
+                      dry_run: bool = False, force: bool = False) -> dict:
+    """Apply a recipe to a NEW .song, or preview with dry_run.
+
+    Returns applied and skipped items and, after writing, CRC verification.
+    Tempo is export-only. Force allows a VST3 class mismatch at an
+    unambiguously matched synth label.
+    """
+    return recipe.apply_recipe(source, dest, recipe_dir, dry_run, force)
 
 
 def main():

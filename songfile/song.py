@@ -16,6 +16,7 @@ import os
 import zipfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from xml.sax.saxutils import escape
 
 from .musicx import parse_musicx, MusicPerformance
 
@@ -230,12 +231,18 @@ class SongFile:
         unknown = set(replacements) - names
         if unknown:
             raise KeyError(f"no such entries in .song: {sorted(unknown)}")
-        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as out:
-            for info in self._zip.infolist():
-                data = replacements.get(info.filename)
-                if data is None:
-                    data = self._zip.read(info.filename)
-                out.writestr(info.filename, data)
+        # Exclusive creation also covers a destination created after the check.
+        output = open(dest, "xb")
+        try:
+            with output, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as out:
+                for info in self._zip.infolist():
+                    data = replacements.get(info.filename)
+                    if data is None:
+                        data = self._zip.read(info.filename)
+                    out.writestr(info.filename, data)
+        except BaseException:
+            os.unlink(dest)
+            raise
         return dest
 
     def edited_copy(self, dest_path, edits: dict):
@@ -470,10 +477,19 @@ class SongFile:
         start order. Only the track's .envelopex entry changes.
         Returns {track, param, entry, points_written}.
         """
+        entry, doc = self._automation_doc(track_name, param)
+        data, count = self._automation_replacement(doc, points)
+        self.resave_with_replacements(dest_path, {entry: data})
+        return {"track": track_name, "param": param, "entry": entry,
+                "points_written": count}
+
+    @staticmethod
+    def _automation_replacement(doc, points, *, allow_empty=False):
+        from math import isfinite
+
         from . import xformat
 
-        entry, doc = self._automation_doc(track_name, param)
-        if not points:
+        if not points and not allow_empty:
             raise ValueError("points must not be empty")
         norm = []
         for i, p in enumerate(points):
@@ -484,15 +500,15 @@ class SongFile:
             start = p.get("start")
             if start is not None:
                 start = float(start)
-                if start < 0:
-                    raise ValueError(f"automation start < 0: {start}")
+                if not isfinite(start) or start < 0:
+                    raise ValueError(f"invalid automation start: {start}")
             elif i != 0:
                 raise ValueError("only the first point may omit start")
             norm.append((start, value))
         rest = sorted(norm[1:], key=lambda sv: sv[0])
         if any(s is None for s, _v in rest):
             raise ValueError("only the first point may omit start")
-        events = [{"value": norm[0][1]}]
+        events = [{"value": norm[0][1]}] if norm else []
         for s, v in rest:
             # The DAW serialises a point at beat 0 without a start
             # member (measured in the C-series DAW roundtrip: a
@@ -504,10 +520,7 @@ class SongFile:
                 events.append({"start": s, "value": v})
         new_doc = dict(doc)
         new_doc["events"] = events
-        self.resave_with_replacements(
-            dest_path, {entry: xformat.dump(new_doc)})
-        return {"track": track_name, "param": param, "entry": entry,
-                "points_written": len(events)}
+        return xformat.dump(new_doc), len(events)
 
     def fade_automation_copy(self, dest_path, track_name, param,
                              from_value, to_value, start, end,
@@ -695,6 +708,11 @@ class SongFile:
         target song is kept; only its content is replaced. Same
         overwrite protections as resave_copy.
         """
+        result = self._preset_transplant(name, donor_bytes, force)
+        self.resave_with_replacements(dest_path, {name: donor_bytes})
+        return result
+
+    def _preset_transplant(self, name, donor_bytes, force=False):
         from . import vstpreset
 
         target = vstpreset.parse_vstpreset(self.read(name))
@@ -703,7 +721,6 @@ class SongFile:
             raise ValueError(
                 f"class id mismatch: target {target.class_id} vs donor "
                 f"{donor.class_id} (pass force=True to override)")
-        self.resave_with_replacements(dest_path, {name: donor_bytes})
         return {"class_id": donor.class_id,
                 "size_before": len(self.read(name)),
                 "size_after": len(donor_bytes),
@@ -753,7 +770,7 @@ class SongFile:
                             attr.get("scale") or "")
         return (0, "")
 
-    def chord_track(self):
+    def chord_track(self, *, include_intervals=False):
         """The ChordTrack of song.xml, decoded (T-201 A5).
 
         Event times are stored in beats; seconds use the song's
@@ -761,7 +778,8 @@ class SongFile:
         each event carries its spelled name ("Bbm7") built the same
         way the DAW displays it. See songfile.chords for the format
         notes. In songs where no chords were entered or detected,
-        the element exists but the event list is empty.
+        the element exists but the event list is empty. Set
+        include_intervals to retain the original interval encoding.
         """
         from . import chords as chord_mod
 
@@ -781,7 +799,8 @@ class SongFile:
                 fifths = int(chord_attr.get("root"))
                 tones = set()
                 extra = {}
-                slots = (chord_attr.get("intervals") or "").split()
+                intervals = chord_attr.get("intervals", "")
+                slots = intervals.split()
                 # Two interval encodings exist in the wild: the "FF"
                 # form (FF = chord tone, a bare digit = added tone in
                 # extra) and a degree form (each slot holds its scale
@@ -814,6 +833,8 @@ class SongFile:
                     "name": chord_mod.decode_chord_name(
                         fifths, tones, extra),
                 })
+                if include_intervals:
+                    events[-1]["intervals"] = intervals
             events.sort(key=lambda e: e["start_beats"])
             return {"attributes": dict(el.attrib), "events": events}
         return None
@@ -829,8 +850,6 @@ class SongFile:
         their spelled names). Same overwrite protections as
         resave_copy.
         """
-        import re
-
         from . import chords as chord_mod
 
         key_fifths, _scale = self.key_fifths()
@@ -873,17 +892,26 @@ class SongFile:
                     {i: v for i, v in enumerate(iv_str.split())
                      if v not in ("FF", "0")}),
             })
+        data = self._chord_track_replacement(built)
+        self.resave_with_replacements(dest_path, {"Song/song.xml": data})
+        return sorted(built, key=lambda e: e["start_beats"])
+
+    def _chord_track_replacement(self, events):
+        import re
+
         # The DAW stores events in descending start order.
-        built.sort(key=lambda e: -e["start_beats"])
         chunks = []
-        for ev in built:
+        for ev in sorted(events, key=lambda e: -e["start_beats"]):
+            intervals = escape(ev["intervals"], {
+                '"': "&quot;", "\t": "&#9;", "\n": "&#10;", "\r": "&#13;",
+            })
             chunks.append(
                 '\n\n\t\t\t\t<ChordEvent start="%s" timeFormat="2" '
                 'length="%s">\n\n\t\t\t\t\t<Attributes x:id="chord" '
                 'root="%d" intervals="%s" type="%d"/>\n\n\t\t\t\t'
                 '</ChordEvent>' % (
                     repr(ev["start_beats"]), repr(ev["length_beats"]),
-                    ev["root_fifths"], ev["intervals"], ev["type"]))
+                    ev["root_fifths"], intervals, ev["type"]))
         text = self.read("Song/song.xml").decode("utf-8")
         m = re.search(r"<ChordTrack\b[^>]*>(.*?)</ChordTrack>",
                       text, re.S)
@@ -893,9 +921,6 @@ class SongFile:
                     "ChordTrack is self-closing; cannot add events")
             raise ValueError("no ChordTrack element in song.xml")
         inner = m.group(1)
-        head_m = re.search(r"<Attributes\b[^>]*/>", inner)
-        if not head_m:
-            raise ValueError("ChordTrack has no Attributes element")
         # Drop every existing ChordEvent element (and the whitespace
         # glued to it), keep all other children (UID, any extra
         # Attributes) exactly where they are, then insert the new
@@ -903,15 +928,14 @@ class SongFile:
         stripped = re.sub(
             r"\s*<ChordEvent\b[^>]*>.*?</ChordEvent>", "", inner,
             flags=re.S)
+        head_m = re.search(r"<Attributes\b[^>]*/>", stripped)
+        if not head_m:
+            raise ValueError("ChordTrack has no Attributes element")
         cut = head_m.end()
         new_inner = (stripped[:cut] + "".join(chunks)
                      + stripped[cut:])
         new_text = text[:m.start(1)] + new_inner + text[m.end(1):]
-        self.resave_with_replacements(
-            dest_path,
-            {"Song/song.xml": new_text.encode("utf-8")})
-        built.sort(key=lambda e: e["start_beats"])
-        return built
+        return new_text.encode("utf-8")
 
     # -- chord analysis (T-201, A-series) --------------------------------
 

@@ -571,3 +571,29 @@ def encode_chord_event(root_pc: int, quality: str, key_fifths: int = 0):
     else:
         ctype = 0  # major family
     return (fifths_of_pc(root_pc, key_fifths), " ".join(slots), ctype)
+
+
+def fifths_of_name(root: str) -> int:
+    """Return the circle-of-fifths index for a ChordTrack root spelling."""
+    for fifths, name in _FIFTHS_NAMES.items():
+        if name == root:
+            return fifths
+    raise ValueError("unrecognised chord root or name")
+
+
+def encode_named_chord(root: str, name: str):
+    """Encode a decoded ChordTrack root spelling and display name."""
+    fifths = fifths_of_name(root)
+    if not name.startswith(root):
+        raise ValueError("unrecognised chord root or name")
+    suffix = name[len(root):]
+    if suffix == "6":
+        return encode_chord_event(pc_of_fifths(fifths), "6", fifths)[:2]
+    tones = next((tones for tones, known in _INTERVAL_SUFFIXES.items()
+                  if known == suffix), None)
+    if tones is None and suffix.startswith("(") and suffix.endswith(")"):
+        raw = suffix[1:-1]
+        tones = {int(tone) for tone in raw.split(",")} if raw else set()
+    if tones is None or any(tone not in range(12) for tone in tones):
+        raise ValueError("unrecognised chord intervals")
+    return fifths, " ".join("FF" if i in tones else "0" for i in range(12))

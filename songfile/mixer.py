@@ -156,7 +156,7 @@ def _select(channels, selector) -> ChannelTag:
 
 
 def _set_attr(tag_text: str, attr: str, value: str) -> str:
-    pattern = re.compile(re.escape(attr) + r'="[^"]*"')
+    pattern = re.compile(r'(?<![\w:.-])' + re.escape(attr) + r'="[^"]*"')
     if pattern.search(tag_text):
         return pattern.sub(f'{attr}="{value}"', tag_text, count=1)
     raise KeyError(f"channel carries no {attr!r} attribute")
@@ -175,8 +175,13 @@ def _find_panner(xml_text: str, channel: ChannelTag, channels):
     (verified in T-086: a tag-only edit was ignored by the DAW).
     Older-format files have no Panner child and the tag is the store.
     """
+    if channel.tag_text.endswith("/>"):
+        return None
     later = [c.start for c in channels if c.start > channel.start]
     limit = min(later) if later else len(xml_text)
+    closing = xml_text.find(f"</{channel.kind}>", channel.end, limit)
+    if closing != -1:
+        limit = closing
     m = _PANNER_RE.search(xml_text, channel.end, limit)
     if not m:
         return None
@@ -273,15 +278,26 @@ def automation_by_track(song_xml_root) -> dict:
     The param is classified from the identity suffix ("volume", or
     pan-like suffixes such as "panL_R").
     """
-    out = {}
+    return {name: {param: entries[-1] for param, entries in params.items()}
+            for name, params in automation_regions(song_xml_root)}
+
+
+def _track_regions(element):
+    for child in element:
+        if child.tag.endswith("AutomationRegion"):
+            yield child
+        elif not child.tag.endswith("MediaTrack"):
+            yield from _track_regions(child)
+
+
+def automation_regions(song_xml_root):
+    """Yield each track's volume/pan region entries, retaining duplicates."""
     for track in song_xml_root.iter():
         if not track.tag.endswith("MediaTrack"):
             continue
         name = track.get("name")
         params = {}
-        for el in track.iter():
-            if not el.tag.endswith("AutomationRegion"):
-                continue
+        for el in _track_regions(track):
             identity = el.get("identity") or ""
             if not identity.startswith("param:///AudioMixer/"):
                 continue
@@ -302,7 +318,6 @@ def automation_by_track(song_xml_root) -> dict:
                     raw_url = child.get("url") or ""
                     if raw_url.startswith("media:///"):
                         url = raw_url[len("media:///"):]
-            params[param] = url
+            params.setdefault(param, []).append(url)
         if name and params:
-            out[name] = params
-    return out
+            yield name, params

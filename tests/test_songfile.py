@@ -87,6 +87,9 @@ def _make_song(tmp_path):
 
 # --- unit tests -------------------------------------------------------
 
+
+# --- unit tests -------------------------------------------------------
+
 def _note_no_id(start, pitch, length, velocity):
     return (b"{" + _member("start", _vdouble(start))
             + _member("pitch", _vint(pitch))
@@ -114,7 +117,6 @@ def test_is_drum_folder():
     for name in ("Guitar.Close", "Org", "Custom Synth", "8 Bass A",
                  "Piano", "Str Stack", "アタッチメント"):
         assert not _is_drum_folder(name), name
-
 
 def test_parse_musicx_int_encodings():
     perf = parse_musicx(_musicx([
@@ -246,10 +248,14 @@ def test_fixture_musicx_round_trip_byte_exact():
         import zipfile
         bundle = os.path.join(os.path.dirname(__file__), "..", "..", "..",
                               "..", "fixture", "fixture.zip")
-        if not os.path.exists(bundle):
+        if os.path.exists(bundle):
+            with zipfile.ZipFile(bundle) as z:
+                blobs = [z.read(n) for n in z.namelist() if n.endswith(".musicx")]
+        elif path := os.environ.get("SONGFILE_TEST_SONG"):
+            with SongFile(path) as song:
+                blobs = [song.read(n) for n in song.performance_names()]
+        else:
             pytest.skip("no fixture musicx available")
-        with zipfile.ZipFile(bundle) as z:
-            blobs = [z.read(n) for n in z.namelist() if n.endswith(".musicx")]
     else:
         blobs = [open(p, "rb").read() for p in fixtures]
     assert blobs

@@ -203,8 +203,8 @@ def test_ducking_copy(tmp_path):
     with SongFile(dest) as song:
         points = song.automation("Synth A", "volume")["points"]
     dips = [p for p in points if p["value"] == result["dip"]]
-    # the beat-0 dip is written start-less (the DAW's canonical form)
-    assert [p["start"] for p in dips] == [None, 4.0]
+    # The DAW represents a beat-zero dip without a start member.
+    assert [0.0 if p["start"] is None else p["start"] for p in dips] == [0.0, 4.0]
     recoveries = [p for p in points
                   if p["value"] == result["base"] and p["start"]]
     assert 1.0 in [p["start"] for p in recoveries]

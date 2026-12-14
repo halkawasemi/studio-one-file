@@ -71,6 +71,12 @@ language. Things that work today:
   in one pass; the health report flags empty parts, out-of-range
   notes, overlapping notes, extreme fader settings and muted
   channels that still carry parts.
+- **Carry a whole song setup to another song** — "Export this song's
+  recipe and apply it to the new song." A recipe (`recipe.json` plus a
+  `presets/` folder) captures the mixer, VST3 synth presets, volume/pan
+  automation, chord track, tempo and track inventory — no note data.
+  Applying it previews matches and skips first (`dry_run`), then writes a
+  new `.song` with CRC verification of exactly which entries changed.
 - **Check a render against a reference** — "Compare this mixdown with
   the reference WAV and tell me if anything measurably changed."
   (`listen_compare.py`, runs locally with ffmpeg.)
@@ -197,6 +203,29 @@ with `listen_compare.py`) to confirm it behaves as expected.
 | `song_catalog` | Inventory every .song in a folder (tracks, notes, tempo) |
 | `song_health` | Health report: ranges, overlaps, extreme settings, flags |
 | `song_render_check` | Compare two WAV renders objectively (MATCH / DIFFERENT) |
+| `song_recipe_extract` | Export a song recipe: mixer, synth presets, automation, chords, tempo |
+| `song_recipe_apply` | Apply a recipe to a new .song, or preview with `dry_run` |
+
+### Song recipes
+
+`song_recipe_extract(path, out_dir)` exports a `studio-one-file/recipe-1`
+manifest and a `presets/` directory. It captures the mixer, VST3 synth
+presets, volume/pan automation, chord track, tempo and track inventory.
+The manifest contains no notes. Units are dB (`null` for silence), pan
+from 0 (left) to 1 (right), and beats.
+
+`song_recipe_apply(source, recipe_dir, dest, dry_run=True)` previews
+matches, skips and planned entry changes. Applying creates a new `.song`
+and returns the ZIP entry CRC verification. Mixer channels match by kind
+and label. VST3 synth presets match by slot label and class ID. Set
+`force=True` to allow a class mismatch for a uniquely matched slot.
+Current limits: tempo is export-only. Automation and chords require an
+existing matching region or writable chord track, respectively. Export
+omits chord tracks with no events, and applying a legacy
+`chord_track: []` skips the chord track. Chord recipes capture the beat
+position, duration, root, type, display name and raw `intervals`,
+including FF added-tone markers and degree-based encodings. Legacy rows
+without `intervals` can only restore what their display names encode.
 
 ### Preset parameter drivers
 
