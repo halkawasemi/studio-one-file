@@ -10,7 +10,7 @@ verification report re-read from the written file.
 """
 from mcp.server.fastmcp import FastMCP
 
-from . import mcp_tools, recipe
+from . import batch, jobs, mcp_tools, recipe
 
 mcp = FastMCP("studio-one-file")
 
@@ -556,6 +556,43 @@ def song_recipe_apply(source: str, recipe_dir: str, dest: str,
     unambiguously matched synth label.
     """
     return recipe.apply_recipe(source, dest, recipe_dir, dry_run, force)
+
+
+@mcp.tool()
+def song_batch_apply(folder: str, out_dir: str, operation: dict,
+                     recursive: bool = True, dry_run: bool = False,
+                     max_files: int = 100, suffix: str = "_batch") -> dict:
+    """Apply a recipe or mixer settings to .song files in a separate output folder.
+
+    Use operation {"type": "recipe", "recipe_dir": ..., "force": false}
+    or {"type": "mixer", "settings": [...]}. Dry run previews each song
+    without creating files. Existing output songs are skipped.
+    """
+    return batch.batch_apply(folder, out_dir, operation, recursive, dry_run, max_files, suffix)
+
+
+@mcp.tool()
+def song_job_submit(jobs_dir: str, steps: list, name: str | None = None) -> dict:
+    """Queue a job with batch, recipe, or mixer steps and return its ID."""
+    return jobs.job_submit(jobs_dir, steps, name)
+
+
+@mcp.tool()
+def song_job_status(jobs_dir: str, job_id: str | None = None) -> dict:
+    """List jobs, or return the state and step results for a specific job."""
+    return jobs.job_status(jobs_dir, job_id)
+
+
+@mcp.tool()
+def song_job_run(jobs_dir: str, job_id: str | None = None) -> dict:
+    """Run the oldest queued job or run/resume one by ID."""
+    return jobs.job_run(jobs_dir, job_id)
+
+
+@mcp.tool()
+def song_job_cancel(jobs_dir: str, job_id: str) -> dict:
+    """Cancel a queued job or ask a running job to stop between steps or songs."""
+    return jobs.job_cancel(jobs_dir, job_id)
 
 
 def main():

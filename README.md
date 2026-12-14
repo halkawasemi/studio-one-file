@@ -77,6 +77,12 @@ language. Things that work today:
   automation, chord track, tempo and track inventory — no note data.
   Applying it previews matches and skips first (`dry_run`), then writes a
   new `.song` with CRC verification of exactly which entries changed.
+- **Apply the same setup to a whole folder, or queue it for later** —
+  "Apply this recipe to every song in the folder." Batch apply runs a
+  recipe or mixer settings over every `.song` in a tree (preview first
+  with `dry_run`), and the file-based job queue lets you submit that
+  work and run it later from your own scheduler — no daemon, and an
+  interrupted job can resume where it left off.
 - **Check a render against a reference** — "Compare this mixdown with
   the reference WAV and tell me if anything measurably changed."
   (`listen_compare.py`, runs locally with ffmpeg.)
@@ -205,6 +211,11 @@ with `listen_compare.py`) to confirm it behaves as expected.
 | `song_render_check` | Compare two WAV renders objectively (MATCH / DIFFERENT) |
 | `song_recipe_extract` | Export a song recipe: mixer, synth presets, automation, chords, tempo |
 | `song_recipe_apply` | Apply a recipe to a new .song, or preview with `dry_run` |
+| `song_batch_apply` | Batch-apply a recipe or mixer settings to every song in a folder |
+| `song_job_submit` | Validate and enqueue a job (batch / recipe / mixer steps) |
+| `song_job_status` | Get a job's status and results, or list jobs |
+| `song_job_run` | Run the oldest queued job, or run / resume a job by ID |
+| `song_job_cancel` | Cancel a queued job, or request a running job to stop |
 
 ### Song recipes
 
@@ -226,6 +237,44 @@ omits chord tracks with no events, and applying a legacy
 position, duration, root, type, display name and raw `intervals`,
 including FF added-tone markers and degree-based encodings. Legacy rows
 without `intervals` can only restore what their display names encode.
+
+### Batch apply and the job queue
+
+`song_batch_apply(folder, out_dir, operation, recursive=True, dry_run=True)`
+previews the target songs and output paths without writing. The operation
+is either `{"type": "recipe", "recipe_dir": "recipes/demo"}` or
+`{"type": "mixer", "settings": [{"index": 0, "gain_db": -6}]}` — an
+allowlist, with no arbitrary code or shell execution. Set `dry_run=False`
+(the default) to apply. The output tree must not overlap the input folder;
+relative paths are preserved and a configurable `_batch` suffix is added.
+Existing outputs are skipped, per-song errors are recorded while
+processing continues, and every song goes through the same write and CRC
+verification as the single-song tools. `summary.applied` counts songs
+written (or, in a dry run, songs that can be written); check the per-song
+details for how many recipe rows actually matched. Discovery does not
+follow symlinks or junctions, and finding more than `max_files` songs
+(default 100) stops the batch before anything is written.
+
+Jobs are JSON files in a folder you choose — there is no daemon.
+`song_job_submit(jobs_dir, steps)` validates and enqueues a job and
+returns its ID; steps are `batch`, `recipe`, or `mixer` operations.
+Relative paths in steps are resolved to absolute paths at submit time.
+Run jobs with `song_job_run(jobs_dir, job_id)`, or from an external
+scheduler (Task Scheduler, cron, …) with the CLI:
+
+```text
+python -m songfile.cli job-run <jobs_dir> [job_id]
+python -m songfile.cli job-status <jobs_dir> [job_id]
+```
+
+Registering that schedule is up to you. Cancellation takes effect between
+songs and steps. A job left in `running` by an interruption shows
+`interrupted: true` in its status and resumes when run again **by ID**,
+skipping recorded steps and existing outputs, so nothing is written
+twice. Current limitations: the jobs folder and output folders need a
+local filesystem with hard-link support (for example NTFS on Windows),
+and a forcibly stopped process can leave a dot-prefixed staging folder
+(`.song-batch-*`, `.job-*.tmp`) behind in the output tree.
 
 ### Preset parameter drivers
 

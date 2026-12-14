@@ -5,14 +5,27 @@ Usage:
   python -m songfile.cli inspect <file.song>
   python -m songfile.cli notes   <file.song>
   python -m songfile.cli mixer   <file.song>
+  python -m songfile.cli job-run <jobs_dir> [job_id]
+  python -m songfile.cli job-status <jobs_dir> [job_id]
 """
+import json
 import sys
 
+from . import jobs
 from .song import SongFile
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) in (2, 3) and argv[0] in ("job-run", "job-status"):
+        action = jobs.job_run if argv[0] == "job-run" else jobs.job_status
+        try:
+            result = action(*argv[1:])
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            return 1
+        print(json.dumps(result))
+        return int(result.get("state") == "failed")
     if len(argv) != 2 or argv[0] not in ("inspect", "notes", "mixer"):
         print(__doc__.strip())
         return 2

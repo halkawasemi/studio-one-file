@@ -11,6 +11,7 @@ safety design established in T-068/T-074:
 import os
 import re
 import zipfile
+from zlib import crc32
 
 from . import mixer, xformat
 from .musicx import parse_musicx
@@ -97,7 +98,7 @@ def get_controllers(path: str, performance) -> dict:
             for e in perf.controller_envelopes]}
 
 
-def set_mixer(source: str, dest: str, settings: list) -> dict:
+def set_mixer(source: str, dest: str, settings: list, *, dry_run=False) -> dict:
     """Apply mixer gain/pan settings and write a NEW .song.
 
     Each setting selects one channel by {"index": i} (position in
@@ -110,7 +111,12 @@ def set_mixer(source: str, dest: str, settings: list) -> dict:
     """
     with SongFile(source) as song:
         automation = song.fader_automation()
-        results = song.mixer_copy(dest, settings)
+        replacements, results = song._mixer_plan(settings)
+        intended = sorted(name for name, data in replacements.items()
+                          if crc32(song.read(name)) != crc32(data))
+        if dry_run:
+            return {"planned_entries": intended}
+        song.resave_with_replacements(dest, replacements)
     with SongFile(dest) as song:
         after = {(c.kind, c.name): c for c in song.channels()}
     applied = []
@@ -135,7 +141,7 @@ def set_mixer(source: str, dest: str, settings: list) -> dict:
                 "static fader value and may be overridden by the automation")
     return {"source": source, "dest": dest, "applied": applied,
             "warnings": warnings,
-            "verified": _verify(source, dest, ["Devices/audiomixer.xml"])}
+            "verified": _verify(source, dest, intended)}
 
 
 def get_presets(path: str) -> dict:

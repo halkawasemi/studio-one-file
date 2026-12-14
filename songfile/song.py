@@ -275,14 +275,17 @@ class SongFile:
         changes. Returns the per-setting result list. Same overwrite
         protections as resave_copy.
         """
+        replacements, results = self._mixer_plan(settings)
+        self.resave_with_replacements(dest_path, replacements)
+        return results
+
+    def _mixer_plan(self, settings):
         from . import mixer
 
-        text = self.read("Devices/audiomixer.xml").decode("utf-8")
+        entry = "Devices/audiomixer.xml"
+        text = self.read(entry).decode("utf-8")
         new_text, results = mixer.apply_settings(text, settings)
-        self.resave_with_replacements(
-            dest_path,
-            {"Devices/audiomixer.xml": new_text.encode("utf-8")})
-        return results
+        return {entry: new_text.encode("utf-8")}, results
 
     def fader_automation(self) -> dict:
         """Track name -> {param: point count} for channel fader automation.
