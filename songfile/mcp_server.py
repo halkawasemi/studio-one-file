@@ -87,7 +87,7 @@ def song_presets(path: str) -> dict:
 @mcp.tool()
 def song_preset_params(path: str, entry: str, path_prefix: str = None,
                        limit: int = 500) -> dict:
-    """List editable parameters of one preset entry.
+    """List the parameters exposed by the registered preset driver.
 
     Parameters are addressed by block ``path`` (e.g. "SAMPLER/HQ") and
     ``key``. ``path_prefix`` filters by path; ``limit`` caps the result
@@ -101,9 +101,8 @@ def song_set_preset_param(source: str, dest: str, entry: str, path: str,
                           key: str, value: str, occurrence: int = 0) -> dict:
     """Change one preset parameter and save as a NEW .song.
 
-    Works for preset formats with a registered driver (currently
-    Toontrack: EZdrummer 3 / EZbass / EZkeys 2). The source is never
-    modified; dest must not exist. The result includes before/after
+    Requires a preset format with a writable registered driver.
+    The source is never modified; dest must not exist. The result includes before/after
     values re-read from the written file and a CRC verification.
     """
     return mcp_tools.set_preset_param(source, dest, entry, path, key,

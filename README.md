@@ -37,7 +37,7 @@ language. Things that work today:
   preset state from song A into song B." Works even for plug-ins whose
   parameters can't be read (the whole state moves).
 - **Fine-tune readable presets** — "Set EZdrummer's master volume to
-  0.5 in this song." (Driver-based: Toontrack products today.)
+  0.5 in this song." (Driver-based; see the supported list below.)
 - **Analyse the harmony** — "What key is this song in, and what's the
   chord progression?" The server estimates the key and per-bar chords
   from the notes, flags notes that fall outside the chords, writes
@@ -230,11 +230,33 @@ without `intervals` can only restore what their display names encode.
 ### Preset parameter drivers
 
 Preset internals differ per plug-in, so parameter access is implemented as
-small per-vendor **drivers** (`songfile/preset_drivers.py`). The first driver
-covers Toontrack products (EZdrummer 3 / EZbass / EZkeys 2), whose state is a
-plain-text format. Text-based formats (XML / JSON style states) can be added
-the same way. Binary-only formats (e.g. Kontakt) cannot expose parameters —
-use `song_transplant_preset` to move the whole state instead.
+small per-vendor **drivers** (`songfile/preset_drivers.py`), matched by
+verified VST3 class ID and state layout. Binary-only formats (e.g. Kontakt)
+cannot expose parameters — use `song_transplant_preset` to move the whole
+state instead.
+
+| Driver | Verified products | Parameters |
+|---|---|---|
+| `toontrack` | EZdrummer 3 / EZbass / EZkeys 2 | DSL lines |
+| `modo_bass` | MODO BASS | Wrapped XML attributes |
+| `omnisphere` | Omnisphere | `SynthMaster` XML attributes |
+| `vital` | Vital | JSON scalars |
+| `scaler` | Scaler 2 | XML attributes |
+| `ujam` | Virtual Guitarist AMBER 2 / IRON 2 | JSON scalars |
+| `waves` | H-Comp Mono / VComp Mono / StudioVerse Instruments Stereo | Indexed `RealWorld` numeric tokens |
+| `falcon` | Falcon | Compressed XML attributes |
+
+Pass the `path` and `key` returned by `song_preset_params` to
+`song_set_preset_param`, with `occurrence` for repeated addresses. Values are
+strings in the preset's native format and units. Waves keys are zero-based
+token positions; placeholder positions (`*`) are skipped.
+
+Current limitations: Falcon presets are read-only when recompression cannot
+reproduce the original zlib stream byte for byte. Parameter editing for
+MODO BASS 2, the original Scaler, SampleTank 3/4, and other UJAM and Waves
+products is unsupported. The added drivers are verified at the file level
+(round-trip and CRC checks); after editing, open the result in the DAW and
+confirm the plug-in loads and plays as expected.
 
 **Only use preset editing/transplanting with presets you own the rights to.**
 After a transplant, open the resulting song in the DAW and check that the
@@ -360,9 +382,11 @@ Hard-won lessons from using this in a real workflow:
 - **Version scope is narrow on purpose.** Only Studio Pro 8 files are
   verified. The parser refuses unknown structures instead of guessing;
   treat a refusal as a safety feature, not a bug.
-- **Preset parameters are driver-based.** Only Toontrack products are
-  covered today. Other text-state plug-ins need a driver; binary-state
-  plug-ins (e.g. Kontakt) can only be moved whole, via transplant.
+- **Preset parameters are driver-based.** Coverage is the verified list
+  above (Toontrack, MODO BASS, Omnisphere, Vital, Scaler 2, UJAM AMBER 2 /
+  IRON 2, three Waves products, Falcon). Other plug-ins need a driver;
+  binary-state plug-ins (e.g. Kontakt) can only be moved whole, via
+  transplant.
 - **`listen_compare` is a change detector, not a quality judge.** Its thresholds
   are fixed: a DIFFERENT verdict means "measurably different", not
   "audibly worse", and borderline renders can fall on either side.

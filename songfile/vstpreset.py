@@ -76,21 +76,25 @@ class VstPreset:
             gap = c.offset - prev_end
             if gap < 0:
                 raise VstPresetError("overlapping chunks")
-            body.extend(b"\x00" * gap)
+            body.extend(self.data[prev_end:c.offset])
             cursor += gap
             blob = new_blobs.get(c.id, self.chunk_bytes(c.id))
             laid_out[c.id] = Chunk(c.id, cursor, len(blob))
             body.extend(blob)
             cursor += len(blob)
             prev_end = c.offset + c.size
-        struct.pack_into("<q", header, 40, cursor)
+        if self.list_offset < prev_end:
+            raise VstPresetError("chunk overlaps the chunk list")
+        body.extend(self.data[prev_end:self.list_offset])
+        struct.pack_into("<q", header, 40, cursor + self.list_offset - prev_end)
         lst = bytearray(b"List")
         lst.extend(struct.pack("<i", len(self.chunks)))
         for c in self.chunks:  # keep the original list order
             n = laid_out[c.id]
             lst.extend(n.id.encode("ascii"))
             lst.extend(struct.pack("<qq", n.offset, n.size))
-        return bytes(header) + bytes(body) + bytes(lst)
+        suffix = self.data[self.list_offset + 8 + 20 * len(self.chunks):]
+        return bytes(header) + bytes(body) + bytes(lst) + suffix
 
 
 def parse_vstpreset(data: bytes) -> VstPreset:
